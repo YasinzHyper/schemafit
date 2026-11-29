@@ -191,6 +191,84 @@ tail:
     expect(stringifyYaml(value, [], [], layout)).toBe(text);
   });
 
+  it("writes a string that starts with ~, <, or = plain, unless it is the whole of ~, <<, or =", () => {
+    const value = {
+      config: "~/.config/app.json is read first.",
+      limit: "<= 5 items, or none.",
+      result: "=> the rendered page",
+      "~user": "<html> is stripped",
+      "<b>": "==",
+      enum: ["~/a", "<b>", "=x", "~", "<<", "="],
+    };
+    expect(stringifyYaml(value)).toBe(`config: ~/.config/app.json is read first.
+limit: <= 5 items, or none.
+result: => the rendered page
+~user: <html> is stripped
+<b>: ==
+enum: [~/a, <b>, =x, "~", "<<", "="]
+`);
+    expect(parseYaml(stringifyYaml(value))).toEqual(value);
+  });
+
+  it("writes a string that starts with ? or : and no space plain, but not inside a flow collection", () => {
+    const value = {
+      selector: ":root and :host selectors",
+      query: "?q=term searches titles",
+      ":root": "?",
+      "?q": "::",
+      enum: [":root", "?q=x", "a:b"],
+      examples: [":root", "?q=x", { a: 1 }],
+    };
+    const written = stringifyYaml(value);
+    expect(written).toBe(`selector: :root and :host selectors
+query: ?q=term searches titles
+:root: "?"
+?q: "::"
+enum: [":root", "?q=x", a:b]
+examples:
+  - :root
+  - ?q=x
+  - a: 1
+`);
+    expect(parseYaml(written)).toEqual(value);
+  });
+
+  it.each([
+    // What the YAML 1.2 core schema, and so this reader, reads as a null.
+    ["~"],
+    // What PyYAML's resolver reads as a merge key or a value, and has no constructor for.
+    ["<<"],
+    ["="],
+    // An explicit key, or a value, standing alone or before white space.
+    ["?"],
+    ["? x"],
+    ["?\tx"],
+    [":"],
+    [": x"],
+    // A colon that ends the string, which reads as a key's.
+    [":x:"],
+  ])("quotes %j, which starts with ~, <, =, ?, or : and a plain scalar would not read back as", (text) => {
+    expect(stringifyYaml({ k: text })).toBe(`k: ${JSON.stringify(text)}\n`);
+    expect(stringifyYaml({ [text]: 0 })).toBe(`${JSON.stringify(text)}: 0\n`);
+  });
+
+  it.each([
+    ["a description that starts with ~", "config:\n  description: ~/.config/app.json is read\n    first.\n"],
+    ["one that starts with :", "selector:\n  description: :root and :host are\n    matched.\n"],
+    ["one that starts with < inside a flow mapping", "limit: {type: integer, description: <= 5 items per page and\n    no more.}\n"],
+    ["a sequence item that starts with ?", "examples:\n- ?q=term searches\n  titles\n- ~/a\n"],
+  ])("keeps %s wrapped where the file wrapped it", (_, text) => {
+    const { value, layout } = readYaml(text);
+    expect(stringifyYaml(value, [], [], layout)).toBe(text);
+  });
+
+  it("quotes a description that starts with : inside a flow mapping, which PyYAML refuses plain there", () => {
+    const { value, layout } = readYaml("other: {type: string, description: :root is matched and so\n    is everything under it.}\n");
+    const written = stringifyYaml(value, [], [], layout);
+    expect(written).toContain('description: ":root is matched and so is everything under it."');
+    expect(parseYaml(written)).toEqual(value);
+  });
+
   it("quotes a list item that holds a comma or a bracket in flow style", () => {
     expect(stringifyYaml({ enum: ["a, b", "c]", "d"] })).toBe(`enum: ["a, b", "c]", d]\n`);
   });

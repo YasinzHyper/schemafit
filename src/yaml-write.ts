@@ -23,9 +23,11 @@
  * lines, and every other string plain where it reads back as itself — in this reader and in a YAML 1.1 one, which
  * takes `yes` and `off` for booleans and `1_000`, `1:30`, and `2026-11-27` for numbers and dates,
  * and in PyYAML, which ends a plain scalar inside a flow collection at a `?` — and double-quoted
- * where it does not. A string that starts with a digit, a `+`, a `.`, or a `-` that no space
- * follows is one of them: `1 is a question` and `-1 means no limit` read back as themselves, and
- * only a whole string that reads as a number or a date is quoted. What it writes is
+ * where it does not. A string that starts with a digit, a `+`, a `.`, a `~`, a `<`, an `=`, or
+ * a `-` that no space follows is one of them, and so is one that starts with a `?` or a `:` that
+ * no space follows, outside a flow collection: `1 is a question`, `-1 means no limit`, and
+ * `~/.config is read first` read back as themselves, and only a whole string that reads as a
+ * number, a date, or a null, or as the `<<` and `=` PyYAML cannot load, is quoted. What it writes is
  * read back before it is returned, and a value that would not come back as itself is an error
  * rather than a file that says something else.
  *
@@ -55,13 +57,20 @@ const INDENT = 2;
 const FLOW_WIDTH = 80;
 
 /**
- * What a plain scalar cannot start with: an indicator or a quote, and a `-` that a space follows
- * or that stands alone, which reads as a sequence entry. YAML 1.2 lets a `-` that any other
- * character follows start a plain scalar, and `+`, `.`, and a digit are not indicators at all,
- * so a string that starts with one of those is plain unless it reads as a number or a date,
- * which `isPlain` asks of the string as a whole.
+ * What a plain scalar cannot start with: an indicator or a quote, and a `-`, `?`, or `:` that a
+ * space follows or that stands alone, which reads as a sequence entry, an explicit key, or a
+ * value. YAML 1.2 lets a `-`, `?`, or `:` that any other character follows start a plain scalar
+ * (ns-plain-first), and `~`, `<`, `=`, `+`, `.`, and a digit are not indicators at all, so a
+ * string that starts with one of those is plain unless it reads as something other than a
+ * string, which `isPlain` asks of the string as a whole.
  */
-const PLAIN_START = /^(?:[?:,[\]{}#&*!|>'"%@`~=<]|-(?:\s|$))/;
+const PLAIN_START = /^(?:[,[\]{}#&*!|>'"%@`]|[-?:](?:\s|$))/;
+/**
+ * What a plain scalar cannot start with inside a flow collection, on top of `PLAIN_START`. YAML
+ * 1.2 lets a `?` or `:` that a character other than a space follows start one there too, but
+ * PyYAML does not: it reads `[?q=x]` as a mapping and refuses `[:root]`.
+ */
+const FLOW_START = /^[?:]/;
 /**
  * The document markers, which start or end a document where a line starts with one and a space
  * or the end of the line follows, as a key written at the start of a line would: `... x: 0` is
@@ -91,6 +100,14 @@ const YAML11_FLOAT =
   /^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
 const YAML11_TIMESTAMP =
   /^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$/;
+/**
+ * The plain scalars PyYAML's resolver reads as a null, a merge key, or a `value`, also copied
+ * from its `resolver.py`. Only the whole string counts, so `~/.config` and `<= 5` are strings,
+ * and `yaml.safe_load` has no constructor for the last two: `k: <<` and `k: =` fail to load.
+ */
+const YAML11_NULL = /^(?:~|null|Null|NULL|)$/;
+const YAML11_MERGE = /^<<$/;
+const YAML11_VALUE = /^=$/;
 
 /**
  * What to write besides the value: the comments, by the JSON Pointer of the entry each one
@@ -564,7 +581,7 @@ function wrappedWithin(
   const linesAt = (at: number): string[] | undefined => {
     const lines = style === "plain" ? plainLines(value, fold.lines, at, column) : quotedLines(value, fold.lines, style, at, column);
     // A plain scalar a fix added a comma or a bracket to would end there inside the collection.
-    return style === "plain" && !lines?.every(inFlowPlain) ? undefined : lines;
+    return style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
   };
   const first = linesAt(start)?.[0];
   if (first === undefined) return undefined;
@@ -683,7 +700,7 @@ function flowNode(value: unknown, pointer: string, layout: Layout): string {
 
 /** A string inside a flow collection, plain where that reads back as the same string. */
 function flowScalar(text: string, quoted: boolean): string {
-  return !quoted && isPlain(text, false) && !FLOW_BREAKS.test(text) ? text : quote(text);
+  return !quoted && isPlain(text, false) && !FLOW_BREAKS.test(text) && !FLOW_START.test(text) ? text : quote(text);
 }
 
 /** A scalar, or an empty collection, written on the line it belongs to. */
@@ -717,7 +734,9 @@ function startsPlain(line: string): boolean {
 
 /** Whether a YAML 1.1 reader takes the plain scalar `text` for something other than a string. */
 function readsAsOther(text: string): boolean {
-  return YAML11_BOOLEANS.test(text) || YAML11_INT.test(text) || YAML11_FLOAT.test(text) || YAML11_TIMESTAMP.test(text);
+  return [YAML11_BOOLEANS, YAML11_INT, YAML11_FLOAT, YAML11_TIMESTAMP, YAML11_NULL, YAML11_MERGE, YAML11_VALUE].some(
+    (pattern) => pattern.test(text),
+  );
 }
 
 /**
