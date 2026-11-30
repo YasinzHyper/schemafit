@@ -127,6 +127,17 @@ const INDICATORS: ReadonlyArray<[RegExp, string]> = [
   [/^[@`]/, "a character YAML reserves"],
 ];
 
+/**
+ * A `?` or `:` that starts a plain scalar inside a flow collection, with a character other than a
+ * space, a comma, or a bracket after it. YAML 1.2 starts a plain scalar there with either
+ * (production 126, `ns-plain-first(c)`), but PyYAML and libyaml take both for indicators wherever
+ * a token starts inside a flow collection (`check_key` and `check_value` in PyYAML's scanner,
+ * `yaml_parser_fetch_next_token` in libyaml's): PyYAML reads `[?q=x]` as `[{"q=x": null}]` and
+ * `{?q: 1}` as `{"q": 1}`, and refuses `[:root]`. A `?` or `:` with a space after it is an
+ * explicit key or a value to all of them, which the reader refuses already.
+ */
+const FLOW_INDICATOR_START = /^[?:][^\s,[\]{}]/;
+
 const ESCAPES: Record<string, string> = {
   '"': '"',
   "\\": "\\",
@@ -1375,9 +1386,13 @@ function parseFlowKey(scanner: Scanner): string {
   let key: unknown;
   if (char === '"' || char === "'") key = readQuoted(scanner);
   else {
-    let end = scanner.pos;
+    // A key that starts with a ":" runs on to the colon after it, for the error to name it.
+    const indicator = FLOW_INDICATOR_START.test(scanner.text.slice(scanner.pos));
+    let end = scanner.pos + (indicator ? 1 : 0);
     while (end < scanner.text.length && scanner.text[end] !== ":") end += 1;
-    key = resolvePlain(scanner.text.slice(scanner.pos, end).trim(), scanner.line);
+    const text = scanner.text.slice(scanner.pos, end).trim();
+    if (indicator) throw flowIndicatorError(scanner.line, text);
+    key = resolvePlain(text, scanner.line);
     scanner.pos = end;
   }
   skipSpaces(scanner);
@@ -1511,6 +1526,7 @@ function readPlainLine(scanner: Scanner, inFlow: boolean, opened?: Line): string
   }
   const text = scanner.text.slice(scanner.pos, end).trimEnd();
   scanner.pos = end;
+  if (opened === undefined && inFlow && FLOW_INDICATOR_START.test(text)) throw flowIndicatorError(scanner.line, text);
   if (opened === undefined) rejectPlainColon(scanner.line, text);
   else if (/:(\s|$)/.test(text)) {
     throw new YamlError(
@@ -1519,6 +1535,20 @@ function readPlainLine(scanner: Scanner, inFlow: boolean, opened?: Line): string
     );
   }
   return text;
+}
+
+/**
+ * A plain scalar inside a flow collection that starts with a `?` or `:` (`FLOW_INDICATOR_START`),
+ * which this reader would read as the text YAML 1.2 makes of it and PyYAML as a mapping or not at
+ * all. A file that holds one means something else to the tool that wrote it, and a misread schema
+ * is worse than an error.
+ */
+function flowIndicatorError(line: Line, text: string): YamlError {
+  const reading = text[0] === "?" ? "a mapping key" : "a mapping value";
+  return new YamlError(
+    line.n,
+    `the plain scalar ${JSON.stringify(text)} starts with "${text[0]}" inside a flow collection, where YAML 1.2 reads it as text and PyYAML and libyaml as ${reading}; quote it if it is text`,
+  );
 }
 
 /**

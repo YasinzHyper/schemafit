@@ -262,11 +262,19 @@ examples:
     expect(stringifyYaml(value, [], [], layout)).toBe(text);
   });
 
-  it("quotes a description that starts with : inside a flow mapping, which PyYAML refuses plain there", () => {
-    const { value, layout } = readYaml("other: {type: string, description: :root is matched and so\n    is everything under it.}\n");
+  it("keeps a description that starts with : inside a flow mapping quoted, which PyYAML refuses plain there", () => {
+    const text = 'other: {type: string, description: ":root is matched and so\n    is everything under it."}\n';
+    const { value, layout } = readYaml(text);
     const written = stringifyYaml(value, [], [], layout);
-    expect(written).toContain('description: ":root is matched and so is everything under it."');
+    expect(written).toBe(text);
     expect(parseYaml(written)).toEqual(value);
+  });
+
+  it("quotes a key or a string that starts with ? or : inside a flow collection, which the reader refuses plain there", () => {
+    const text = 'enum: ["?q=x", ":root", a:b]\nm: {"?q": 1, ":c": "?x"}\n';
+    const { value, layout } = readYaml(text);
+    expect(value).toEqual({ enum: ["?q=x", ":root", "a:b"], m: { "?q": 1, ":c": "?x" } });
+    expect(stringifyYaml(value, [], [], layout)).toBe(text);
   });
 
   it("quotes a list item that holds a comma or a bracket in flow style", () => {
