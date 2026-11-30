@@ -151,8 +151,37 @@ input_schema:
     expect(parseYaml("a: [one\n  - two, three]\n")).toEqual({ a: ["one - two", "three"] });
     expect(parseYaml('a: [one\n  "two"]\n')).toEqual({ a: ['one "two"'] });
     expect(parseYaml("a: [one\n  'two']\n")).toEqual({ a: ["one 'two'"] });
-    expect(parseYaml("a: [one\n  *x, :y]\n")).toEqual({ a: ["one *x", ":y"] });
+    // A ":" that may not start an entry here, which PyYAML reads on a line that continues one too.
+    expect(parseYaml("a: [one\n  *x\n  :y]\n")).toEqual({ a: ["one *x :y"] });
     expect(parseYaml("a: [1\n  2]\n")).toEqual({ a: ["1 2"] });
+  });
+
+  it("refuses a plain scalar that starts with ? or : inside a flow collection, which PyYAML reads as a mapping or refuses", () => {
+    expect(refusal("enum: [?q=x]\n")).toBe(
+      'line 1: the plain scalar "?q=x" starts with "?" inside a flow collection, where YAML 1.2 reads it as text and PyYAML and libyaml as a mapping key; quote it if it is text',
+    );
+    expect(refusal("enum: [a, :root]\n")).toBe(
+      'line 1: the plain scalar ":root" starts with ":" inside a flow collection, where YAML 1.2 reads it as text and PyYAML and libyaml as a mapping value; quote it if it is text',
+    );
+    // As the value of a flow mapping, and as its key, which PyYAML reads as "q" without the "?".
+    expect(refusal("a: {b: ?x}\n")).toContain('line 1: the plain scalar "?x" starts with "?"');
+    expect(refusal("a: {b: :x}\n")).toContain('line 1: the plain scalar ":x" starts with ":"');
+    expect(refusal("a: {b: 1, ?q: 2}\n")).toContain('line 1: the plain scalar "?q" starts with "?"');
+    expect(refusal("a: {:c: 2}\n")).toContain('line 1: the plain scalar ":c" starts with ":"');
+    // Nested, and on a line of its own inside a collection spread over lines.
+    expect(refusal("a: {type: [?x]}\n")).toContain('line 1: the plain scalar "?x"');
+    expect(refusal("enum: [\n    a,\n    ?q=x\n  ]\n")).toContain('line 3: the plain scalar "?q=x" starts with "?"');
+    expect(refusal("a: {b: one,\n  :c: 2}\n")).toContain('line 2: the plain scalar ":c" starts with ":"');
+    // A "?" or ":" a space follows is an explicit key or a value, refused as it was.
+    expect(refusal("enum: [a, ? b]\n")).toContain('line 1: an explicit key ("? ")');
+    expect(refusal("enum: [: b]\n")).toContain('line 1: the plain scalar ": b" holds a colon followed by a space');
+  });
+
+  it("reads a ? or : that starts a quoted scalar inside a flow collection, or a plain one outside it", () => {
+    expect(parseYaml(`enum: ["?q=x", ':root']\nm: {"?q": ":c"}\n`)).toEqual({ enum: ["?q=x", ":root"], m: { "?q": ":c" } });
+    expect(parseYaml("a: ?q=x\nb: :root\nc:\n  - ?x\n  - :y\n?d: 1\n")).toEqual({ a: "?q=x", b: ":root", c: ["?x", ":y"], "?d": 1 });
+    // A ":" past the start of a plain scalar, and a "-" at its start, which PyYAML reads the same.
+    expect(parseYaml("enum: [a:b, -x]\n")).toEqual({ enum: ["a:b", "-x"] });
   });
 
   it.each([
