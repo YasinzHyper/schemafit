@@ -14,6 +14,8 @@
  * own, a flow collection the file wrapped over lines, as PyYAML wraps one past 80 columns,
  * wrapped where the file wrapped it, the collections and the plain or quoted scalars it wrapped
  * inside it included, as `yaml.safe_dump(schema, default_flow_style=True)` wraps a whole schema,
+ * and in a file that wraps one, a flow collection that outgrows its line wrapped the same way,
+ * where it would go into block style, or inside a collection the file wrapped, stay on one line,
  * `{}` and `[]` for the empty collections, a folded block
  * scalar (`>`) for a string
  * the file wrapped in one, a plain scalar continued on the lines below its key for one the file
@@ -143,6 +145,13 @@ interface Layout {
    * collection goes into block style.
    */
   spread: YamlSpread | undefined;
+  /**
+   * How a collection in block context that fits on no line is wrapped where the file spreads
+   * none: with the lines of its entries as far in as the file's first collection wrapped over
+   * lines starts the lines of its own, or two columns in where none starts any. Undefined for a
+   * file that wraps none, where such a collection goes into block style.
+   */
+  wrap: { entries: number | undefined } | undefined;
 }
 
 /**
@@ -190,6 +199,9 @@ export function stringifyYaml(
     },
     below: layout.flows?.find(({ below }) => below !== undefined)?.below,
     spread: layout.flows?.find(({ spread }) => spread !== undefined)?.spread,
+    wrap: layout.flows?.some(({ wrap }) => wrap !== undefined)
+      ? { entries: layout.flows.find(({ wrap }) => wrap?.entries !== undefined)?.wrap?.entries }
+      : undefined,
   };
   const end: string[] = [];
   for (const comment of comments) {
@@ -403,8 +415,10 @@ function rootFlow(value: unknown, layout: Layout): string[] | undefined {
  * while that line holds it. One that outgrows its line goes below its key the way the file's
  * first collection below its key went, and is spread the way the file's first collection spread
  * over lines is where it does not fit there either, which is what Prettier does to a collection
- * that outgrew its line. Undefined for a value to write in block style: a mapping the file did
- * not write in flow style, and a collection that fits on no line in a file that spreads none.
+ * that outgrew its line. In a file that wraps its collections over lines instead, as PyYAML wraps
+ * one past 80 columns, it is wrapped after its key, its entries filling each line before the next
+ * starts. Undefined for a value to write in block style: a mapping the file did not write in flow
+ * style, and a collection that fits on no line in a file that neither spreads nor wraps one.
  */
 function flowLines(prefix: string, value: unknown, indent: number, dash: boolean, pointer: string, layout: Layout): string[] | undefined {
   const record = layout.flows.get(pointer);
@@ -412,11 +426,9 @@ function flowLines(prefix: string, value: unknown, indent: number, dash: boolean
   const below = dash ? undefined : record?.below;
   if (record?.spread !== undefined && isCollection(value)) return spreadEntry(prefix, value, indent, dash, below, record.spread, pointer, layout);
   if (record?.wrap !== undefined && isCollection(value)) {
-    const base = below === undefined ? indent + (dash ? INDENT : 0) : indent + below;
-    const lines = wrapLines(value, pointer, below === undefined ? `${prefix} ` : " ".repeat(base), base, record.wrap, record.padded, layout);
-    const entry = below === undefined ? lines : [prefix, ...lines];
     // Where the wrapped lines would not read back, it is written as any other flow collection the file held.
-    if (entryReadsBack(prefix, entry, indent, dash, value)) return entry;
+    const entry = wrapEntry(prefix, value, indent, dash, below, record.wrap, record.padded, pointer, layout);
+    if (entry !== undefined) return entry;
   }
   const flow = flowCollection(value, pointer, layout);
   if (flow === undefined) return undefined;
@@ -424,8 +436,45 @@ function flowLines(prefix: string, value: unknown, indent: number, dash: boolean
   if (below === undefined && prefix.length + 1 + flow.length <= width) return [`${prefix} ${flow}`];
   const under = dash ? undefined : (below ?? layout.below);
   if (under !== undefined && indent + under + flow.length <= width) return [prefix, `${" ".repeat(indent + under)}${flow}`];
-  if (layout.spread === undefined || !isCollection(value)) return undefined;
-  return spreadEntry(prefix, value, indent, dash, under, layout.spread, pointer, layout);
+  if (!isCollection(value)) return undefined;
+  if (layout.spread !== undefined) return spreadEntry(prefix, value, indent, dash, under, layout.spread, pointer, layout);
+  if (layout.wrap === undefined) return undefined;
+  const base = indent + (dash ? INDENT : 0);
+  const wrap = outgrownWrap(layout.wrap.entries, width - base);
+  return wrapEntry(prefix, value, indent, dash, undefined, wrap, isPadded(value, pointer, layout), pointer, layout);
+}
+
+/**
+ * A mapping entry or sequence item whose value is a collection wrapped over lines as `wrap` says,
+ * opened after its key or dash, or `below` the key on a line of its own. Undefined where those
+ * lines would not read back as the value.
+ */
+function wrapEntry(
+  prefix: string,
+  value: unknown[] | Record<string, unknown>,
+  indent: number,
+  dash: boolean,
+  below: number | undefined,
+  wrap: YamlWrap,
+  padded: boolean,
+  pointer: string,
+  layout: Layout,
+): string[] | undefined {
+  const base = below === undefined ? indent + (dash ? INDENT : 0) : indent + below;
+  const lines = wrapLines(value, pointer, below === undefined ? `${prefix} ` : " ".repeat(base), base, wrap, padded, layout);
+  const entry = below === undefined ? lines : [prefix, ...lines];
+  return entryReadsBack(prefix, entry, indent, dash, value) ? entry : undefined;
+}
+
+/**
+ * How to wrap a collection the file did not wrap, which a fix lengthened past its line or added:
+ * with no line the file started, so each entry starts one only where the line so far cannot hold
+ * it, at `entries` columns past where its columns are measured from, or two columns past the
+ * lines of the collection it is in where that is undefined, as PyYAML indents each collection it
+ * nests. Its lines end where they would pass `width` from there.
+ */
+function outgrownWrap(entries: number | undefined, width: number): YamlWrap {
+  return { lines: [], ...(entries === undefined ? {} : { entries }), trailing: false, width };
 }
 
 /**
@@ -495,7 +544,9 @@ interface Pen {
  * column the file started them at, or for one whose entries the file started no line with, at
  * `held`, the column of the lines of the collection it is in, plus two, as PyYAML indents each
  * collection it nests. Spaced inside its brackets as the file spaced it, with `padded`, where an
- * entry follows the opening one or precedes the closing one on its line.
+ * entry follows the opening one or precedes the closing one on its line. An entry that is a
+ * collection too long for a line of its own is wrapped onto the lines below too, rather than
+ * left on one line however long it grows, since block style is no option inside a flow collection.
  */
 function wrapOnto(
   pen: Pen,
@@ -520,6 +571,9 @@ function wrapOnto(
   const closing = wrap.close === undefined ? `${pad}${close}` : "";
   const column = wrap.entries === undefined ? held + INDENT : frame + wrap.entries;
   const width = frame + wrap.width;
+  // How long a line of its own may grow before an entry is wrapped onto the lines below, as
+  // `flowWidth` lets a collection grow on its line whatever the file wrote.
+  const room = Math.max(width, FLOW_WIDTH);
   pen.line += open;
   entries.forEach(([key, item], at) => {
     const last = at === entries.length - 1;
@@ -527,12 +581,19 @@ function wrapOnto(
     const where = joinPointer(pointer, key ?? at);
     // A flow mapping's key runs to its first colon, so a key holding one is quoted.
     const head = key === undefined ? "" : `${flowScalar(key, key.includes(":"))}: `;
+    const gap = at === 0 ? pad : " ";
     // Where it goes after the line so far, which is where its lines are worked out from.
-    const inner = wrappedWithin(item, where, `${pen.line}${at === 0 ? pad : " "}${head}`.length, frame, layout);
-    // What the entry puts on the line it starts on: all of it, or up to where the file wrapped it.
-    const first = inner === undefined ? `${head}${flowNode(item, where, layout)}${last ? closing : ""}` : `${head}${inner.first}`;
-    // The comma is left out of the measure, so an entry that gains one as a fix adds another after it stays where it was.
-    if (at === 0 ? starts.has(0) : starts.has(at) || `${pen.line} ${first}`.length > width) {
+    const whole = `${head}${flowNode(item, where, layout)}${last ? closing : ""}`;
+    const inner =
+      wrappedWithin(item, where, `${pen.line}${gap}${head}`.length, frame, layout) ??
+      (column + whole.length > room ? outgrownWithin(item, where, room - frame, frame, layout) : undefined);
+    // What the entry puts on the line it starts on: all of it, or up to where it is wrapped.
+    const first = inner === undefined ? whole : `${head}${inner.first}`;
+    // The comma is left out of the measure, so an entry that gains one as a fix adds another after
+    // it stays where it was. The first entry is measured too: no entry the file wrote carries its
+    // line past the file's longest, so one that does was pushed along it by what a fix added
+    // before it, and starts a new line after the opening bracket, as PyYAML starts one there.
+    if (starts.has(at) || `${pen.line}${gap}${first}`.length > width) {
       pen.done.push(pen.line);
       pen.line = " ".repeat(column);
     } else {
@@ -549,6 +610,27 @@ function wrapOnto(
   }
   pen.done.push(pen.line);
   pen.line = `${" ".repeat(frame + wrap.close)}${close}`;
+}
+
+/**
+ * How to write an entry of a collection wrapped over lines that is a collection too long for a
+ * line of its own, onto the pen: wrapped as `outgrownWrap` says, within the `width` the
+ * collection it is in wraps at, measured from the same `frame`. Undefined for any other entry.
+ */
+function outgrownWithin(
+  value: unknown,
+  pointer: string,
+  width: number,
+  frame: number,
+  layout: Layout,
+): { first: string; write: (pen: Pen, held: number) => void } | undefined {
+  if (!isCollection(value)) return undefined;
+  const wrap = outgrownWrap(undefined, width);
+  const padded = isPadded(value, pointer, layout);
+  return {
+    first: Array.isArray(value) ? "[" : "{",
+    write: (pen, held) => wrapOnto(pen, value, pointer, wrap, padded, frame, held, layout),
+  };
 }
 
 /**
@@ -680,22 +762,30 @@ function flowWidth(pointer: string, layout: Layout): number {
 
 /** A node inside a flow collection, its collections spaced inside their brackets as the file spaced them. */
 function flowNode(value: unknown, pointer: string, layout: Layout): string {
-  const spaced = (open: string, entries: string[], close: string, kind: YamlFlow["kind"]): string => {
+  const spaced = (open: string, entries: string[], close: string): string => {
     if (entries.length === 0) return `${open}${close}`;
-    const pad = (layout.flows.get(pointer)?.padded ?? layout.padded[kind]) ? " " : "";
+    const pad = isPadded(value, pointer, layout) ? " " : "";
     return `${open}${pad}${entries.join(", ")}${pad}${close}`;
   };
   if (Array.isArray(value)) {
-    return spaced("[", value.map((item, index) => flowNode(item, joinPointer(pointer, index), layout)), "]", "sequence");
+    return spaced("[", value.map((item, index) => flowNode(item, joinPointer(pointer, index), layout)), "]");
   }
   if (isObject(value)) {
     // A flow mapping's key runs to its first colon, so a key holding one is quoted.
     const entries = Object.entries(value).map(
       ([key, item]) => `${flowScalar(key, key.includes(":"))}: ${flowNode(item, joinPointer(pointer, key), layout)}`,
     );
-    return spaced("{", entries, "}", "mapping");
+    return spaced("{", entries, "}");
   }
   return typeof value === "string" ? flowScalar(value, false) : JSON.stringify(value);
+}
+
+/**
+ * Whether a collection in flow style has a space inside its brackets: as the file spaced it, or
+ * for one the file did not write in flow style, as the file's first of the same kind on one line.
+ */
+function isPadded(value: unknown, pointer: string, layout: Layout): boolean {
+  return layout.flows.get(pointer)?.padded ?? layout.padded[Array.isArray(value) ? "sequence" : "mapping"];
 }
 
 /** A string inside a flow collection, plain where that reads back as the same string. */
