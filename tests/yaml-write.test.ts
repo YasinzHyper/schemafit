@@ -784,6 +784,106 @@ anyOf: [
     expect(stringifyYaml({ type: "object", required: ["id", "name"] }, [], [], layout)).toBe("type: object\nrequired: [id, name]\n");
   });
 
+  it("wraps a flow collection a fix lengthened past its line the way the file wraps its own, rather than in block style", () => {
+    // What yaml.safe_dump(schema, default_flow_style=None, sort_keys=False) writes: the enum wraps
+    // past 80 columns, two columns in from its key.
+    const { value, layout } = readYaml(`type: object
+properties:
+  status:
+    type: string
+    enum: [open, pending, closed, escalated, waiting-on-customer, waiting-on-vendor,
+      resolved]
+  owner:
+    type: object
+    properties:
+      email: {type: string}
+    required: [email]
+required: [status]
+`);
+    const schema = value as { properties: { owner: { required: string[] } }; required: string[] };
+    schema.properties.owner.required = ["email", "display_name", "team_identifier", "escalation_contact", "working_hours_timezone"];
+    schema.required = ["status", "assignee_email", "customer_reference", "escalation_reason", "first_response_due"];
+    // Each fills its line to 80 columns and goes on two columns in from its own key, as PyYAML wraps one.
+    expect(stringifyYaml(schema, [], [], layout)).toBe(`type: object
+properties:
+  status:
+    type: string
+    enum: [open, pending, closed, escalated, waiting-on-customer, waiting-on-vendor,
+      resolved]
+  owner:
+    type: object
+    properties:
+      email: {type: string}
+    required: [email, display_name, team_identifier, escalation_contact,
+      working_hours_timezone]
+required: [status, assignee_email, customer_reference, escalation_reason,
+  first_response_due]
+`);
+    // A file that wraps none has no way of its own to wrap one, so the list goes into block style.
+    expect(stringifyYaml({ required: schema.required }, [], [], readYaml("required: [status]\n").layout)).toBe(`required:
+  - status
+  - assignee_email
+  - customer_reference
+  - escalation_reason
+  - first_response_due
+`);
+  });
+
+  it("wraps a collection a fix lengthened past a line of its own inside a collection the file wrapped, rather than leaving it on one line", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, keys sorted, so `$defs` opens it.
+    const { layout } = readYaml(`{$defs: {addr: {properties: {category: {type: string}}, type: object}}, properties: {
+    address: {$ref: '#/$defs/addr'}, name: {type: string}}, required: [name, address],
+  type: object}
+`);
+    const value = {
+      $defs: {
+        addr: { properties: { category: { type: ["string", "null"] } }, type: "object", required: ["category"], additionalProperties: false },
+      },
+      properties: { address: { $ref: "#/$defs/addr" }, name: { type: "string" } },
+      required: ["name", "address"],
+      type: "object",
+      additionalProperties: false,
+    };
+    // `$defs` came out of --fix -p openai as a first line of 132 columns. Its entries now fill the
+    // line and go on two columns further in for each collection they are nested in, as PyYAML
+    // indents them: `addr` is in `$defs`, which is in the root, so its next line starts at 6.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{$defs: {addr: {properties: {category: {type: [string, "null"]}}, type: object,
+      required: [category], additionalProperties: false}}, properties: {
+    address: {$ref: "#/$defs/addr"}, name: {type: string}}, required: [name, address],
+  type: object, additionalProperties: false}
+`);
+  });
+
+  it("starts a new line after the opening bracket of a wrapped collection whose first entry a fix pushed past the file's longest line", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes.
+    const { layout } = readYaml(`{$defs: {addr: {properties: {category: {type: string}, street: {type: string}}, required: [
+        street, category], type: object}}, properties: {address: {$ref: '#/$defs/addr'},
+    name: {type: string}}, required: [name, address], type: object}
+`);
+    const value = {
+      $defs: {
+        addr: {
+          properties: { category: { type: "string" }, street: { type: "string" } },
+          required: ["street", "category"],
+          type: "object",
+          additionalProperties: false,
+        },
+      },
+      properties: { address: { $ref: "#/$defs/addr" }, name: { type: "string" } },
+      required: ["name", "address"],
+      type: "object",
+      additionalProperties: false,
+    };
+    // The "additionalProperties" added to `addr` pushes `address`, the first entry of `properties`,
+    // to column 117. It starts the next line, at the column the file started `name` at.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{$defs: {addr: {properties: {category: {type: string}, street: {type: string}}, required: [
+        street, category], type: object, additionalProperties: false}}, properties: {
+    address: {$ref: "#/$defs/addr"},
+    name: {type: string}}, required: [name, address], type: object,
+  additionalProperties: false}
+`);
+  });
+
   it("keeps a schema yaml.safe_dump wrote as one flow mapping on the lines it wrote, the collections and descriptions wrapped inside it included", () => {
     // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
     const text = `{type: object, description: 'A support ticket as the customer filed it, and the state

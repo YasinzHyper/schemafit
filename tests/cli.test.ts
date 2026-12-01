@@ -1116,6 +1116,28 @@ additionalProperties: false
     expect(await readFile(file, "utf8")).toBe(`${head},\n  additionalProperties: false}\n`);
   });
 
+  it("--fix --write wraps what a fix lengthened in a schema PyYAML wrote as one flow mapping, within the file's longest line", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "customer.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, keys sorted.
+    const text = `{$defs: {addr: {properties: {category: {type: string}}, type: object}}, properties: {
+    address: {$ref: '#/$defs/addr'}, name: {type: string}}, required: [name, address],
+  type: object}
+`;
+    await writeFile(file, text);
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    const written = await readFile(file, "utf8");
+    // `$defs` used to come out on a first line of 132 columns.
+    expect(written).toBe(`{$defs: {addr: {properties: {category: {type: [string, "null"]}}, type: object,
+      required: [category], additionalProperties: false}}, properties: {
+    address: {$ref: "#/$defs/addr"}, name: {type: string}}, required: [name, address],
+  type: object, additionalProperties: false}
+`);
+    const longest = (lines: string): number => Math.max(...lines.split("\n").map((line) => line.length));
+    expect(longest(written)).toBeLessThanOrEqual(longest(text));
+  });
+
   it("--fix --write keeps the quotes PyYAML put around a string holding a '?' in a schema it wrote as one flow mapping", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "ticket.yaml");
