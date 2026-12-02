@@ -598,27 +598,31 @@ function follow<T extends { pointer: string | null }>(item: T, move: (pointer: s
 
 /**
  * The flow collections and folded strings of a YAML file once a fix has moved the entries of the
- * schema at `root` in under a new key, less the wraps of the outermost collection the file wrapped
- * over lines that is that schema or holds it, and of every collection and string wrapped inside it.
- * Their columns are all measured from where that collection's line starts, and none of the lines
- * they describe stays as it was: the schema's entries move two levels deeper, and a collection
- * around them would hold the wrapper, which no wrap of the file's describes and which it could only
- * write on one line, since block style is no option inside a flow collection. Without them, that
- * collection goes into block style, as it would had the file not wrapped it. What the file wrote on
- * one line or spread one entry to a line inside it is kept, since that is measured from the line it
- * opens on, wherever that ends up.
+ * schema at `root` in under a new key, with the outermost collection the file wrapped over lines
+ * that is that schema or holds it rewrapped from scratch, and less the wraps of every collection
+ * and string wrapped inside it. Their columns are all measured from where that collection's line
+ * starts, and none of the lines they describe stays as it was: the schema's entries move two levels
+ * deeper, and the wrapper around them is new. So that collection keeps where the file starts its
+ * lines, how far past them it wraps, whether its opening bracket ends a line of its own, and how it
+ * closes, but none of the other line breaks the file put in it, and its entries fill each line
+ * before the next starts, as a collection a fix lengthened past its line does, the ones too long
+ * for a line of their own wrapped onto the lines below. What the
+ * file wrote on one line or spread one entry to a line inside it is kept, since that is measured
+ * from the line it opens on, wherever that ends up.
  */
 function unwrapAround(root: string, flows: YamlFlow[], folds: YamlFold[]): { flows: YamlFlow[]; folds: YamlFold[] } {
   const holds = (pointer: string, inner: string): boolean => inner === pointer || inner.startsWith(`${pointer}/`);
   // An outer collection's pointer is a prefix of an inner one's, so the shortest is the outermost.
   const [outer] = flows
     .filter(({ pointer, wrap }) => wrap !== undefined && holds(pointer, root))
-    .map(({ pointer }) => pointer)
-    .sort((a, b) => a.length - b.length);
-  if (outer === undefined) return { flows, folds };
+    .sort((a, b) => a.pointer.length - b.pointer.length);
+  if (outer?.wrap === undefined) return { flows, folds };
+  // A first line that holds no entry is followed by one that starts with the first entry.
+  const lines = outer.wrap.lines[0] === 0 ? [0, 1] : [];
+  const rewrapped: YamlFlow = { ...outer, wrap: { ...outer.wrap, lines } };
   return {
-    flows: flows.filter(({ pointer, wrap }) => wrap === undefined || !holds(outer, pointer)),
-    folds: folds.filter(({ pointer, indent }) => indent === undefined || !holds(outer, pointer)),
+    flows: flows.flatMap((flow) => (flow === outer ? [rewrapped] : flow.wrap === undefined || !holds(outer.pointer, flow.pointer) ? [flow] : [])),
+    folds: folds.filter(({ pointer, indent }) => indent === undefined || !holds(outer.pointer, pointer)),
   };
 }
 
