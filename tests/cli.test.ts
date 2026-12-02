@@ -1160,50 +1160,42 @@ additionalProperties: false
 `);
   });
 
-  it("--fix --write writes a root openai/root-object wraps in block style where PyYAML wrote the schema as one flow mapping", async () => {
+  it("--fix --write keeps a root openai/root-object wraps in flow style where PyYAML wrote the schema as one flow mapping", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tickets.yaml");
     // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
-    await writeFile(
-      file,
-      `{type: array, description: 'The tickets found in the thread, oldest first.', items: {
+    const text = `{type: array, description: 'The tickets found in the thread, oldest first.', items: {
     type: object, properties: {title: {type: string, description: 'A one-line summary
           of the ticket, written for the queue.'}, status: {type: string, enum: [
           open, pending, closed]}, tags: {type: array, items: {type: string}, maxItems: 5}},
     required: [title, status]}}
-`,
-    );
+`;
+    await writeFile(file, text);
 
     expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
-    // The wrap moves every entry two levels deeper, so no line of the file could stay as it was,
-    // and the wrapper, which the file has no lines for, does not go on one line of its own.
-    expect(await readFile(file, "utf8")).toBe(`type: object
-properties:
-  result:
-    type: array
-    description: The tickets found in the thread, oldest first.
-    items:
-      type: object
-      properties:
-        title:
-          type: string
-          description: A one-line summary of the ticket, written for the queue.
-        status:
-          type: string
-          enum: [open, pending, closed]
-        tags: {type: [array, "null"], items: {type: string}, maxItems: 5}
-      required: [title, status, tags]
-      additionalProperties: false
-required: [result]
-additionalProperties: false
+    // The wrap moves every entry two levels deeper, so no line of the file stays as it was: the
+    // wrapper and what it holds are wrapped afresh, within the file's longest line, each nested
+    // collection's lines two columns further in than those of the one around it, as PyYAML
+    // indents them, rather than the whole schema going into block style.
+    const written = await readFile(file, "utf8");
+    expect(written).toBe(`{type: object, properties: {result: {type: array,
+      description: "The tickets found in the thread, oldest first.", items: {
+        type: object, properties: {title: {type: string,
+            description: "A one-line summary of the ticket, written for the queue."},
+          status: {type: string, enum: [open, pending, closed]},
+          tags: {type: [array, "null"], items: {type: string}, maxItems: 5}},
+        required: [title, status, tags], additionalProperties: false}}},
+  required: [result], additionalProperties: false}
 `);
+    const longest = (lines: string): number => Math.max(...lines.split("\n").map((line) => line.length));
+    expect(longest(written)).toBeLessThanOrEqual(longest(text));
   });
 
-  it("--fix --write writes the flow collections around a root openai/root-object wraps in block style too", async () => {
+  it("--fix --write keeps the flow collection around a root openai/root-object wraps in flow style too", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");
     // What yaml.safe_dump(tool, default_flow_style=True, sort_keys=False) writes for a Responses
-    // function tool. Inside the flow mapping around it, the wrapper could only go on one line.
+    // function tool. The lines of the tool that hold none of its parameters stay as they were.
     await writeFile(
       file,
       `{type: function, name: find_tickets, description: Find the tickets a thread mentions.,
@@ -1214,26 +1206,57 @@ additionalProperties: false
     );
 
     expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(`{type: function, name: find_tickets, description: Find the tickets a thread mentions.,
+  parameters: {type: object, properties: {result: {type: array,
+        description: "The tickets found in the thread, oldest first.", items: {
+          type: object, properties: {title: {type: string},
+            status: {type: string, enum: [open, pending, closed]}},
+          required: [title, status], additionalProperties: false}}},
+    required: [result], additionalProperties: false}}
+`);
+  });
+
+  it("--fix --write keeps a wrapped flow mapping that openai/root-object wraps under a block key in flow style", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "tool.yaml");
+    await writeFile(
+      file,
+      `type: function
+name: list_labels
+parameters: {type: array, description: Every label the triage bot proposes, items: {
+    type: string, enum: [bug, feature, question]}}
+`,
+    );
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
     expect(await readFile(file, "utf8")).toBe(`type: function
-name: find_tickets
-description: Find the tickets a thread mentions.
-parameters:
-  type: object
-  properties:
-    result:
-      type: array
-      description: The tickets found in the thread, oldest first.
-      items:
-        type: object
-        properties:
-          title: {type: string}
-          status:
-            type: string
-            enum: [open, pending, closed]
-        required: [title, status]
-        additionalProperties: false
-  required: [result]
+name: list_labels
+parameters: {type: object, properties: {result: {type: array,
+      description: Every label the triage bot proposes,
+      items: {type: string, enum: [bug, feature, question]}}}, required: [result],
+  additionalProperties: false}
+`);
+  });
+
+  it("--fix --write keeps the brackets of a root openai/root-object wraps on lines of their own where the file put them there", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "labels.yaml");
+    await writeFile(
+      file,
+      `{
+  type: array, items: {type: object, properties: {name: {type: string}}, required: [name],
+    additionalProperties: false}, description: Every label the bot proposes
+}
+`,
+    );
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(`{
+  type: object, properties: {result: {type: array, items: {type: object,
+        properties: {name: {type: string}}, required: [name], additionalProperties: false},
+      description: Every label the bot proposes}}, required: [result],
   additionalProperties: false
+}
 `);
   });
 
