@@ -37,7 +37,8 @@
  * own goes on a line above its entry, at the entry's indentation, and one that sat after a value
  * goes after the line that value ends on: the entry's first line, or the last line of a plain or
  * quoted scalar that starts there and is spread over lines. An empty line between two entries goes
- * back above the entry below it, in its place among that entry's comments.
+ * back above the entry below it, in its place among that entry's comments. What sat above a
+ * document that opens with no entry, a flow collection or a scalar, goes back above the document.
  */
 
 import { joinPointer } from "./pointer.js";
@@ -214,7 +215,8 @@ export function stringifyYaml(
   const lines = [...comments, ...blanks.map(({ line, pointer }) => ({ line, text: "", pointer, trailing: false }))];
   for (const { text, pointer, trailing } of lines.sort((a, b) => a.line - b.line)) {
     if (pointer === null) end.push(text);
-    else if (trailing && !placed.after.has(pointer)) placed.after.set(pointer, text);
+    // The document has no line of its own for a comment after it, so one on it goes above it.
+    else if (trailing && pointer !== "" && !placed.after.has(pointer)) placed.after.set(pointer, text);
     else placed.above.set(pointer, [...(placed.above.get(pointer) ?? []), text]);
   }
   while (end[end.length - 1] === "") end.pop();
@@ -223,7 +225,7 @@ export function stringifyYaml(
   const parsed = JSON.parse(json) as unknown;
   // A document the file wrote as one flow collection stays on the lines the file wrote it on.
   const flow = commentsWithin("", placed) || foldsWithin("", placed) ? undefined : rootFlow(parsed, placed);
-  const written = [...(flow ?? block(parsed, 0, "", placed).lines), ...end];
+  const written = [...(placed.above.get("") ?? []), ...(flow ?? block(parsed, 0, "", placed).lines), ...end];
   const text = `${written.join("\n")}\n`;
   const read = readYaml(text);
   if (JSON.stringify(read.value) !== json) {

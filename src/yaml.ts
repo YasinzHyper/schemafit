@@ -55,6 +55,8 @@ interface State {
   comments: Map<number, string>;
   /** The JSON Pointer of each mapping entry and sequence item, by the line it starts on. */
   entries: Map<number, string>;
+  /** The line the document's value starts on, past a `---` above it. Undefined for an empty document. */
+  start?: number;
   /** The JSON Pointer of the node being read. */
   at: string;
   /** How the first block sequence under a key is indented, once one has been read. */
@@ -179,8 +181,9 @@ export interface YamlComment {
   /** The comment from its `#`. */
   text: string;
   /**
-   * The JSON Pointer of the mapping entry or sequence item it belongs to, or null for one with
-   * no entry below it, which goes at the end of the document.
+   * The JSON Pointer of the mapping entry or sequence item it belongs to, `""` for one above a
+   * document that opens with no entry, such as one written as a flow collection, which goes above
+   * the document, or null for one with no entry below it, which goes at the end of the document.
    */
   pointer: string | null;
   /**
@@ -196,7 +199,10 @@ export interface YamlComment {
  */
 export interface YamlBlank {
   line: number;
-  /** The JSON Pointer of the entry below it, or null for one with no entry below it. */
+  /**
+   * The JSON Pointer of the entry below it, `""` for one above a document that opens with no
+   * entry, or null for one with no entry below it.
+   */
   pointer: string | null;
 }
 
@@ -417,8 +423,7 @@ export function readYaml(text: string): {
     // The line break that ends the last line splits off an empty string, which is no line.
     const last = n === state.lines.length && text.endsWith("\n");
     if (raw.trim() !== "" || state.content.has(n) || last) return [];
-    const below = starts.find((line) => line > n);
-    return [{ line: n, pointer: below === undefined ? null : (state.entries.get(below) ?? null) }];
+    return [{ line: n, pointer: entryBelow(n, starts, state) }];
   });
   const layout = {
     indentSequences: state.indentSequences ?? true,
@@ -428,7 +433,18 @@ export function readYaml(text: string): {
     folds: state.folds,
     flows: state.flows,
   };
-  return { value, comments: found.map(({ n }) => n), attached: attach(found, state.entries), blanks, layout };
+  return { value, comments: found.map(({ n }) => n), attached: attach(found, starts, state), blanks, layout };
+}
+
+/**
+ * The pointer of the first entry that starts below line `n`. Above a document that opens with no
+ * entry, a flow collection or a scalar, that is the document itself, `""`, so a comment or an
+ * empty line there stays above it, and below the last entry it is null.
+ */
+function entryBelow(n: number, starts: readonly number[], state: State): string | null {
+  const below = starts.find((line) => line > n);
+  if (below !== undefined) return state.entries.get(below) ?? null;
+  return state.start !== undefined && n < state.start ? "" : null;
 }
 
 /** Whether a value is, or holds, a list with something in it and nothing but scalars in it. */
@@ -445,21 +461,19 @@ function holdsScalarList(value: unknown): boolean {
  * after a value to the entry whose line it is on, or whose value runs on to that line. An entry
  * holds one comment after it, so a second one after the same entry goes above it instead.
  */
-function attach(found: ReadonlyArray<{ n: number; remark: string; own: boolean }>, entries: Map<number, string>): YamlComment[] {
-  const starts = [...entries.keys()].sort((a, b) => a - b);
+function attach(found: ReadonlyArray<{ n: number; remark: string; own: boolean }>, starts: readonly number[], state: State): YamlComment[] {
   const trailed = new Set<string>();
   return found.map(({ n, remark, own }) => {
     if (!own) {
       const start = starts.filter((line) => line <= n).pop();
-      const pointer = start === undefined ? undefined : entries.get(start);
+      const pointer = start === undefined ? undefined : state.entries.get(start);
       if (pointer !== undefined && !trailed.has(pointer)) {
         trailed.add(pointer);
         return { line: n, text: remark, pointer, trailing: true };
       }
       if (pointer !== undefined) return { line: n, text: remark, pointer, trailing: false };
     }
-    const below = starts.find((line) => line > n);
-    return { line: n, text: remark, pointer: below === undefined ? null : (entries.get(below) ?? null), trailing: false };
+    return { line: n, text: remark, pointer: entryBelow(n, starts, state), trailing: false };
   });
 }
 
@@ -471,6 +485,7 @@ function parseDocument(state: State): unknown {
     throw new YamlError(first.n, `content on the same line as "${DOCUMENT_START}"; put it on the line below`);
   }
 
+  state.start = peek(state)?.n;
   const value = parseNode(state, 0);
 
   const rest = peek(state);
