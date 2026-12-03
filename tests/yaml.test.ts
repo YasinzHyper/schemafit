@@ -730,6 +730,26 @@ three:
     ]);
   });
 
+  it("attaches a comment and an empty line above a document that opens with no entry to the document", () => {
+    const { attached, blanks } = readYaml(`# Generated; do not edit.
+
+---
+# The schema.
+{type: object,
+  properties: {}} # after it
+# The end.
+`);
+    expect(attached).toEqual([
+      { line: 1, text: "# Generated; do not edit.", pointer: "", trailing: false },
+      { line: 4, text: "# The schema.", pointer: "", trailing: false },
+      { line: 6, text: "# after it", pointer: null, trailing: false },
+      { line: 7, text: "# The end.", pointer: null, trailing: false },
+    ]);
+    expect(blanks).toEqual([{ line: 2, pointer: "" }]);
+    expect(readYaml("# A name.\nalice\n").attached).toEqual([{ line: 1, text: "# A name.", pointer: "", trailing: false }]);
+    expect(readYaml("# Nothing.\n").attached).toEqual([{ line: 1, text: "# Nothing.", pointer: null, trailing: false }]);
+  });
+
   it("attaches each empty line between two entries to the entry below it", () => {
     const { blanks } = readYaml(`# The tools.
 

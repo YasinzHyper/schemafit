@@ -1116,6 +1116,34 @@ additionalProperties: false
     expect(await readFile(file, "utf8")).toBe(`${head},\n  additionalProperties: false}\n`);
   });
 
+  it("--fix --write keeps the comment above a YAML file written as one flow collection at the top", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes, under a header.
+    const head = `# Generated from ticket.py; edit that, not this file.
+
+{type: object, properties: {status: {type: string, enum: [open, pending, closed]}},
+  required: [status]`;
+    await writeFile(file, `${head}}\n`);
+
+    expect((await cli(["--fix", "-p", "anthropic", "--write", file])).code).toBe(0);
+    // The header and the empty line below it used to move to the end of the file.
+    expect(await readFile(file, "utf8")).toBe(`${head}, additionalProperties: false}\n`);
+
+    // A one-line array of tools, which the fix rewrites in block style, keeps it at the top too.
+    await writeFile(file, "# The tools.\n[{type: function, name: f, parameters: {type: object, properties: {a: {type: string}}}}]\n");
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(`# The tools.
+- type: function
+  name: f
+  parameters:
+    type: object
+    properties: {a: {type: [string, "null"]}}
+    required: [a]
+    additionalProperties: false
+`);
+  });
+
   it("--fix --write wraps what a fix lengthened in a schema PyYAML wrote as one flow mapping, within the file's longest line", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "customer.yaml");
