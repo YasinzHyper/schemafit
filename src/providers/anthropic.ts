@@ -1,4 +1,4 @@
-import { displayPointer } from "../pointer.js";
+import { displayPointer, joinPointer } from "../pointer.js";
 import { findRecursiveRefs, inlinableRef, isLocalRef, refOnly } from "../refs.js";
 import type {
   JsonSchema,
@@ -24,7 +24,7 @@ const LIMITATIONS = `${DOCS}#json-schema-limitations`;
 const COMPLEXITY = `${DOCS}#schema-complexity-limits`;
 const INVALID_OUTPUTS = `${DOCS}#invalid-outputs`;
 const SDK_TRANSFORM = `${DOCS}#how-sdk-transformation-works`;
-const VERIFIED = "2026-11-03";
+const VERIFIED = "2026-12-04";
 
 const MAX_STRICT_TOOLS = 20;
 const MAX_OPTIONAL_PARAMETERS = 24;
@@ -105,10 +105,11 @@ const enumPrimitives: Rule = {
 };
 
 const MOVES_TO_DESCRIPTION =
-  "The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and state the " +
-  'constraint in "description", the way a field with "minimum": 100 keeps the description "Must be at least 100". ' +
-  "The constraint then only holds as far as the model honours it, so keep validating the response against your " +
-  `original schema. The transformation is documented at ${SDK_TRANSFORM}.`;
+  "The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and add the " +
+  'constraint to "description". The docs\' example appends {minimum: 100} to the description; the fix states it ' +
+  'in words instead, "Must be at least 100.", so it reads as an instruction to the model. The constraint then only ' +
+  "holds as far as the model honours it, so keep validating the response against your original schema. The " +
+  `transformation is documented at ${SDK_TRANSFORM}.`;
 
 const noNumericConstraints = forbiddenKeywords(
   meta("no-numeric-constraints", {
@@ -176,23 +177,49 @@ const arrayConstraints: Rule = {
 };
 
 /**
+ * The branches of every `allOf` that holds two or more schemas, by path, each with the number of
+ * schemas beside it. The docs list `allOf` among the supported features, and as unsupported only
+ * "`allOf` with two or more schemas when one of them directly contains `$ref`, `anyOf`, or
+ * `allOf`", so the one schema of an `allOf` of one may contain any of them.
+ */
+function sharedAllOfBranches(nodes: readonly SchemaNode[]): Map<string, number> {
+  const branches = new Map<string, number>();
+  for (const { schema, path } of nodes) {
+    const { allOf } = schema;
+    if (!Array.isArray(allOf) || allOf.length < 2) continue;
+    allOf.forEach((_, index) => branches.set(joinPointer(path, "allOf", index), allOf.length));
+  }
+  return branches;
+}
+
+/** What one of the schemas of an `allOf` of two or more may not directly contain. */
+const NESTED_KEYWORDS = ["$ref", "anyOf", "allOf"];
+
+const ALLOF_SCOPE =
+  'The docs list as unsupported an "allOf" "with two or more schemas when one of them directly contains $ref, ' +
+  'anyOf, or allOf", and "allOf" itself as supported, so the schema of an "allOf" of one is not reported, and ' +
+  "neither is a keyword deeper inside a branch than the branch itself, under its properties or items.";
+
+/**
  * The definition a bare `$ref` branch names, put in the branch's place. The docs list `allOf`
- * itself among the supported features and single out only an `allOf` that contains a `$ref`, so
- * inlining is the whole fix: the `allOf` stays where it is, with one fewer reference in it.
+ * itself among the supported features and single out only an `allOf` of several schemas one of
+ * which contains a `$ref`, so inlining is the whole fix: the `allOf` stays where it is, with one
+ * fewer reference in it.
  * That is narrower than the merge `openai/unsupported-composition` attaches, which has to
  * dissolve the `allOf` as well because OpenAI supports neither half.
  *
  * Returns null when there is nothing safe to inline: a branch carrying a `$ref` beside other
  * keywords, where inlining would have to intersect the definition with those keywords; an
- * external or unresolvable `$ref`; and a definition that refers back to itself, which cannot be
- * inlined at all. `anthropic/no-external-ref` and `anthropic/no-recursive-schemas` report the
- * last two in their own right.
+ * external or unresolvable `$ref`; a definition that refers back to itself, which cannot be
+ * inlined at all; and a definition that itself holds one of `NESTED_KEYWORDS`, which would leave
+ * a branch the docs reject just the same. `anthropic/no-external-ref` and
+ * `anthropic/no-recursive-schemas` report the second and third in their own right.
  */
 function inlineRefBranch(root: JsonSchema, branch: JsonSchema): SchemaFix | null {
   const ref = refOnly(branch);
   if (ref === null) return null;
   const resolved = inlinableRef(root, ref);
-  if (!resolved) return null;
+  if (!resolved || NESTED_KEYWORDS.some((keyword) => keyword in resolved.schema)) return null;
 
   const copied = resolved.shared ? ", as a copy, because the schema references it elsewhere too" : "";
   return {
@@ -206,26 +233,59 @@ function inlineRefBranch(root: JsonSchema, branch: JsonSchema): SchemaFix | null
 const allOfRef: Rule = {
   ...meta("allof-ref", {
     severity: "error",
-    summary: '"allOf" may not contain "$ref".',
+    summary: 'An "allOf" of two or more schemas may not have one that contains "$ref".',
     fixable: true,
     notes:
-      'The fix puts the definition in the branch\'s place, which is all this takes: "allOf" is a supported ' +
-      'keyword, and only a "$ref" inside one is not, so the "allOf" itself stays. A definition other subschemas ' +
-      'reference too is copied rather than moved, and the fix title says so; one the inlining leaves with no ' +
-      'references at all is removed, together with the "$defs" map it empties. A branch that carries a "$ref" ' +
-      'beside other keywords is reported without a fix, because inlining would have to intersect the definition ' +
-      'with those keywords, and so is a "$ref" that cannot be resolved or that names a definition referring back ' +
-      "to itself.",
+      `${ALLOF_SCOPE} The fix puts the definition in the branch's place, which is all this takes: "allOf" is a ` +
+      'supported keyword, so it stays. A definition other subschemas reference too is copied rather than moved, ' +
+      'and the fix title says so; one the inlining leaves with no references at all is removed, together with the ' +
+      '"$defs" map it empties. A branch that carries a "$ref" beside other keywords is reported without a fix, ' +
+      "because inlining would have to intersect the definition with those keywords, and so is a \"$ref\" that " +
+      "cannot be resolved, that names a definition referring back to itself, or that names one holding a " +
+      '"$ref", "anyOf", or "allOf" of its own, which would leave a branch the docs reject just the same.',
   }),
   check(ctx) {
+    const branches = sharedAllOfBranches(ctx.nodes);
     for (const node of ctx.nodes) {
-      if (node.parentKeyword === "allOf" && "$ref" in node.schema) {
-        const fix = inlineRefBranch(ctx.root, node.schema);
+      const schemas = branches.get(node.path);
+      if (schemas === undefined || !("$ref" in node.schema)) continue;
+      const fix = inlineRefBranch(ctx.root, node.schema);
+      ctx.report({
+        path: node.path,
+        message: `"$ref" in an "allOf" of ${schemas} schemas is not supported.`,
+        hint: 'Inline the referenced schema into the "allOf" branch.',
+        ...(fix ? { fix } : {}),
+      });
+    }
+  },
+};
+
+const NESTED_COMPOSITION_HINTS: Record<string, string> = {
+  anyOf:
+    'Replace the "allOf" with an "anyOf" whose options each merge one of these alternatives with the other branches.',
+  allOf: 'List the nested "allOf" schemas in the outer "allOf" directly, or merge them into one schema.',
+};
+
+const allOfNestedComposition: Rule = {
+  ...meta("allof-nested-composition", {
+    severity: "error",
+    summary: 'An "allOf" of two or more schemas may not have one that contains "anyOf" or "allOf".',
+    notes:
+      `${ALLOF_SCOPE} anthropic/allof-ref reports the "$ref" this sentence also names. No fix is attached: ` +
+      'merging the other branches into every option of an "anyOf" multiplies them, and a nested "allOf" lifted ' +
+      'into the outer one may well bring a "$ref" or an "anyOf" up with it.',
+  }),
+  check(ctx) {
+    const branches = sharedAllOfBranches(ctx.nodes);
+    for (const node of ctx.nodes) {
+      const schemas = branches.get(node.path);
+      if (schemas === undefined) continue;
+      for (const keyword of ["anyOf", "allOf"]) {
+        if (!(keyword in node.schema)) continue;
         ctx.report({
           path: node.path,
-          message: '"allOf" combined with "$ref" is not supported.',
-          hint: 'Inline the referenced schema into the "allOf" branch.',
-          ...(fix ? { fix } : {}),
+          message: `"${keyword}" in an "allOf" of ${schemas} schemas is not supported.`,
+          hint: NESTED_COMPOSITION_HINTS[keyword],
         });
       }
     }
@@ -489,6 +549,7 @@ export const anthropic: Provider = {
       SUPPORTED_FORMATS,
     ),
     allOfRef,
+    allOfNestedComposition,
     regexFeatures,
     enumCasing,
   ],

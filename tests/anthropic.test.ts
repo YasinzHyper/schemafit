@@ -89,11 +89,60 @@ describe("anthropic", () => {
     });
   });
 
-  it("allof-ref rejects $ref inside allOf", () => {
-    const schema = strictObject({ a: { allOf: [{ $ref: "#/$defs/base" }] } }, { $defs: { base: strictObject({}) } });
-    expect(findingsFor("anthropic", schema).map((finding) => [finding.ruleId, finding.path])).toEqual([
-      ["anthropic/allof-ref", "/properties/a/allOf/0"],
-    ]);
+  describe("allOf branches", () => {
+    const base = strictObject({ name: { type: "string" } });
+    const paths = (schema: JsonSchema) =>
+      findingsFor("anthropic", schema).map((finding) => [finding.ruleId, finding.path]);
+
+    it("allof-ref rejects a $ref in an allOf of two or more schemas", () => {
+      const schema = strictObject(
+        { a: { allOf: [{ $ref: "#/$defs/base" }, { required: ["name"] }] } },
+        { $defs: { base } },
+      );
+      expect(paths(schema)).toEqual([["anthropic/allof-ref", "/properties/a/allOf/0"]]);
+      expect(findingsFor("anthropic", schema)[0]?.message).toBe('"$ref" in an "allOf" of 2 schemas is not supported.');
+    });
+
+    it("allof-ref accepts the $ref of an allOf of one schema, as Pydantic wraps an annotated model field", () => {
+      const schema = strictObject(
+        { a: { allOf: [{ $ref: "#/$defs/base" }], description: "The base." } },
+        { $defs: { base } },
+      );
+      expect(findingsFor("anthropic", schema)).toEqual([]);
+    });
+
+    it("allof-nested-composition rejects an anyOf or allOf directly in an allOf of two or more schemas", () => {
+      const schema = strictObject({
+        a: {
+          allOf: [
+            { anyOf: [{ type: "string" }, { type: "null" }] },
+            { allOf: [{ type: "string" }, { pattern: "^[a-z]+$" }] },
+            { description: "Lowercase, if given." },
+          ],
+        },
+      });
+      expect(paths(schema)).toEqual([
+        ["anthropic/allof-nested-composition", "/properties/a/allOf/0"],
+        ["anthropic/allof-nested-composition", "/properties/a/allOf/1"],
+      ]);
+      expect(findingsFor("anthropic", schema).map((finding) => finding.message)).toEqual([
+        '"anyOf" in an "allOf" of 3 schemas is not supported.',
+        '"allOf" in an "allOf" of 3 schemas is not supported.',
+      ]);
+    });
+
+    it("allof-nested-composition accepts an anyOf in the one schema of an allOf, or deeper inside a branch", () => {
+      const schema = strictObject({
+        a: { allOf: [{ anyOf: [{ type: "string" }, { type: "null" }] }] },
+        b: {
+          allOf: [
+            strictObject({ c: { anyOf: [{ type: "string" }, { type: "null" }] } }),
+            { required: ["c"] },
+          ],
+        },
+      });
+      expect(findingsFor("anthropic", schema)).toEqual([]);
+    });
   });
 
   describe("regex-features", () => {
