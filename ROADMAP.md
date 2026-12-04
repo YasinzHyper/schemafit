@@ -139,7 +139,12 @@ Each provider lands with its documentation source, a verification date, and test
 Refinements to the existing providers. Small, and good first contributions.
 
 - [ ] `anthropic/regex-quantifier-range`: warn on large `{n,m}` ranges, which the docs call out as unsupported without giving a threshold
-- [ ] Anthropic: `oneOf`, `not`, `if`/`then`/`else`, `patternProperties`, `prefixItems` are neither listed as supported nor as unsupported **(needs evidence)**
+- [ ] `anthropic/no-one-of` and `anthropic/no-not`: the docs now list `oneOf` ("use `anyOf` instead") and `not` as unsupported (checked 2026-12-04), and no rule reports either. The `oneOf` finding can carry the rename to `anyOf` that `openai/no-one-of` attaches
+- [ ] `anthropic/anyof-siblings`: the docs list "`anyOf` in the same schema object as keywords such as `type` or `properties`" as unsupported, "annotations such as `title` and `description`" excepted (checked 2026-12-04). `type` and `properties` are an `error`; any other keyword the "such as" leaves open can only be a `warn`
+- [ ] `anthropic/allof-conflict`: the docs list "`allOf` with schemas that conflict (for example, different `type` values)" as unsupported (checked 2026-12-04). The intersection of types and enum values that the `openai/unsupported-composition` merge computes already tells when two branches have nothing in common
+- [ ] `anthropic/enum-primitives` for `const` as well: the docs limit "`enum` and `const`" to "strings, numbers, booleans, or nulls only" (checked 2026-12-04), and the rule reads only `enum`
+- [ ] Fix for the nested `allOf` that `anthropic/allof-nested-composition` reports: list its schemas in the outer `allOf`, which means the same. What they bring up with them, a `$ref` or an `anyOf`, is then reported in its own right
+- [ ] Anthropic: `if`/`then`/`else`, `patternProperties`, `prefixItems` are neither listed as supported nor as unsupported **(needs evidence)**
 - [ ] Fix for the `oneOf` finding inside `gemini/undocumented-keyword`: the same rename to `anyOf`, which the Gemini docs demonstrate. Needs a way to mark a rule as fixable for only some of its keywords
 - [ ] Fix for `gemini/undocumented-format`: the same rewrite as the other providers. Held back because the Gemini docs list their formats with "such as", so a format that is merely undocumented may work, and dropping it would give up a constraint for nothing **(needs evidence)**
 - [ ] `anthropic/reasoning-property`: the Anthropic docs warn that "a property that asks for the model's thinking or step-by-step reasoning might lead to a `reasoning_extraction` refusal" and suggest asking for a short explanation instead. Telling such a property apart needs a heuristic on its name and description, so it can only ever be a `warn`
@@ -152,7 +157,7 @@ Refinements to the existing providers. Small, and good first contributions.
 - [ ] `*/unresolved-ref`: a local `$ref` that points nowhere, for every provider
 - [ ] `openai/dependencies`: draft-07 `dependencies`, which `dependentSchemas` and `dependentRequired` replaced, is reported by no rule today, so a schema written against draft-07 gets no finding for it where a 2020-12 one does
 - [ ] `*/unused-definition`: informational note naming a definition nothing references, so the rewrite `--fix --prune-unused-defs` performs has a finding behind it like every other fix
-- [ ] `*/empty-object`: an object with `additionalProperties: false` and no properties can only ever be `{}`
+- [ ] `*/empty-object`: an object with `additionalProperties: false` and no properties can only ever be `{}`. The Anthropic docs say as much: "The API accepts an object with empty or missing `properties`, but Claude can only return `{}` for it" (checked 2026-12-04)
 - [ ] `*/missing-description`: opt-in style rule; descriptions measurably improve structured output quality
 - [ ] Deduplicate findings that repeat per keyword on the same node into one finding listing all keywords
 - [ ] Opt-in live verification script (`scripts/verify-live.mjs`) that sends tiny schemas to the real APIs using the contributor's own keys, to turn **(needs evidence)** items into facts. Never runs in CI

@@ -819,21 +819,26 @@ describe("fix", () => {
     expect(applied.map((item) => item.title)).toEqual(['Remove "uniqueItems".']);
   });
 
+  // An "allOf" of two or more schemas, one of them a "$ref": what the Anthropic docs reject.
+  const user = {
+    type: "object",
+    properties: { name: { type: "string" }, email: { type: "string" } },
+    required: ["name"],
+    additionalProperties: false,
+  };
+
   it("inlines the $ref an Anthropic allOf branch names, and keeps the allOf", () => {
     const { schema, applied } = fix(
       strictObject(
-        { reporter: { allOf: [{ $ref: "#/$defs/user" }], description: "Who filed it." } },
-        { $defs: { user: strictObject({ name: { type: "string" } }) } },
+        { reporter: { allOf: [{ $ref: "#/$defs/user" }, { required: ["email"] }], description: "Who filed it." } },
+        { $defs: { user } },
       ),
       { providers: ["anthropic"] },
     );
 
-    // Anthropic supports "allOf"; only a "$ref" inside one is unsupported, so the keyword stays.
+    // Anthropic supports "allOf"; only a "$ref" inside one of several is unsupported, so the keyword stays.
     expect(schema.properties).toEqual({
-      reporter: {
-        allOf: [strictObject({ name: { type: "string" } })],
-        description: "Who filed it.",
-      },
+      reporter: { allOf: [user, { required: ["email"] }], description: "Who filed it." },
     });
     // Nothing references the definition any more, so it goes, and the empty "$defs" with it.
     expect(schema).not.toHaveProperty("$defs");
@@ -844,18 +849,32 @@ describe("fix", () => {
     expect(lint(schema, { providers: ["anthropic"] }).findings).toEqual([]);
   });
 
+  it("leaves the $ref of an Anthropic allOf of one schema, which the docs do not reject", () => {
+    const input = strictObject(
+      { reporter: { allOf: [{ $ref: "#/$defs/user" }], description: "Who filed it." } },
+      { $defs: { user } },
+    );
+    const { schema, applied, findings } = fix(input, { providers: ["anthropic"] });
+
+    expect(schema).toEqual(input);
+    expect(applied).toEqual([]);
+    expect(findings).toEqual([]);
+  });
+
   it("copies a definition another subschema still references into the Anthropic allOf branch", () => {
-    const user = strictObject({ name: { type: "string" } });
     const { schema, applied } = fix(
       strictObject(
-        { reporter: { allOf: [{ $ref: "#/$defs/user" }] }, assignee: { $ref: "#/$defs/user" } },
+        {
+          reporter: { allOf: [{ $ref: "#/$defs/user" }, { required: ["email"] }] },
+          assignee: { $ref: "#/$defs/user" },
+        },
         { $defs: { user } },
       ),
       { providers: ["anthropic"] },
     );
 
     expect(schema.properties).toEqual({
-      reporter: { allOf: [user] },
+      reporter: { allOf: [user, { required: ["email"] }] },
       assignee: { $ref: "#/$defs/user" },
     });
     expect(schema.$defs).toEqual({ user });
@@ -867,28 +886,37 @@ describe("fix", () => {
 
   it("leaves an Anthropic allOf branch that carries a $ref beside other keywords", () => {
     // Inlining would have to intersect the definition with the keywords next to the reference.
-    const schema = strictObject(
-      { reporter: { allOf: [{ $ref: "#/$defs/user", description: "Who filed it." }] } },
-      { $defs: { user: strictObject({ name: { type: "string" } }) } },
-    );
-    const result = fix(schema, { providers: ["anthropic"] });
+    const reporter = { allOf: [{ $ref: "#/$defs/user", description: "Who filed it." }, { required: ["email"] }] };
+    const result = fix(strictObject({ reporter }, { $defs: { user } }), { providers: ["anthropic"] });
 
-    expect((result.schema.properties as Record<string, JsonSchema>).reporter).toEqual({
-      allOf: [{ $ref: "#/$defs/user", description: "Who filed it." }],
-    });
+    expect((result.schema.properties as Record<string, JsonSchema>).reporter).toEqual(reporter);
+    expect(result.findings.map((finding) => finding.ruleId)).toEqual(["anthropic/allof-ref"]);
+  });
+
+  it("leaves an Anthropic allOf branch naming a definition that is a union itself", () => {
+    // Inlined, the branch would hold an "anyOf", which the docs reject in the same sentence.
+    const contact = {
+      anyOf: [strictObject({ email: { type: "string" } }), strictObject({ phone: { type: "string" } })],
+    };
+    const sender = { allOf: [{ $ref: "#/$defs/contact" }, { description: "Who sent it." }] };
+    const result = fix(strictObject({ sender }, { $defs: { contact } }), { providers: ["anthropic"] });
+
+    expect(result.schema.properties).toEqual({ sender });
+    expect(result.applied).toEqual([]);
     expect(result.findings.map((finding) => finding.ruleId)).toEqual(["anthropic/allof-ref"]);
   });
 
   it("leaves an Anthropic allOf branch naming a recursive definition alone", () => {
+    const tree = { allOf: [{ $ref: "#/$defs/node" }, { required: ["child"] }] };
     const result = fix(
       strictObject(
-        { tree: { allOf: [{ $ref: "#/$defs/node" }] } },
+        { tree },
         { $defs: { node: strictObject({ child: { anyOf: [{ $ref: "#/$defs/node" }, { type: "null" }] } }) } },
       ),
       { providers: ["anthropic"] },
     );
 
-    expect(result.schema.properties).toEqual({ tree: { allOf: [{ $ref: "#/$defs/node" }] } });
+    expect(result.schema.properties).toEqual({ tree });
     expect(result.findings.map((finding) => finding.ruleId)).toContain("anthropic/allof-ref");
   });
 

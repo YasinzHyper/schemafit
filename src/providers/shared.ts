@@ -149,8 +149,8 @@ function count(value: number, noun: string, plural = `${noun}s`): string {
 }
 
 /**
- * What a dropped constraint becomes in `description`, phrased after the Anthropic docs' own
- * example: a field with `minimum: 100` keeps the description "Must be at least 100".
+ * What a dropped constraint becomes in `description`: a sentence the model reads as an
+ * instruction, "Must be at least 100.", where the Anthropic SDKs append `{minimum: 100}`.
  * The empty string means the keyword carries no constraint worth describing; null means
  * the value is not one this can phrase, so the finding is reported without a fix rather
  * than with a sentence that does not say what the schema meant.

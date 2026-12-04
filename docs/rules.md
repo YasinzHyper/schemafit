@@ -153,7 +153,8 @@ Models: Structured outputs (output_config.format and strict tool use)
 | [`anthropic/no-string-length`](#anthropicno-string-length) | error | String length constraints (minLength, maxLength) are not supported. |
 | [`anthropic/array-constraints`](#anthropicarray-constraints) | error | The only supported array constraint is "minItems" of 0 or 1. |
 | [`anthropic/unsupported-format`](#anthropicunsupported-format) | error | String "format" must be one of the documented formats. |
-| [`anthropic/allof-ref`](#anthropicallof-ref) | error | "allOf" may not contain "$ref". |
+| [`anthropic/allof-ref`](#anthropicallof-ref) | error | An "allOf" of two or more schemas may not have one that contains "$ref". |
+| [`anthropic/allof-nested-composition`](#anthropicallof-nested-composition) | error | An "allOf" of two or more schemas may not have one that contains "anyOf" or "allOf". |
 | [`anthropic/regex-features`](#anthropicregex-features) | error | Patterns may not use backreferences, lookahead/lookbehind, or word boundaries. |
 | [`anthropic/enum-casing`](#anthropicenum-casing) | warn | Enum or const values that differ only in capitalization can be returned with the wrong casing. |
 | [`anthropic/strict-tools-limit`](#anthropicstrict-tools-limit) | error | At most 20 tools of a request may set "strict": true. |
@@ -167,7 +168,7 @@ Every object must set "additionalProperties": false.
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/no-recursive-schemas
 
@@ -175,7 +176,7 @@ Recursive schemas are not supported.
 
 - Severity: **error**
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/no-external-ref
 
@@ -183,7 +184,7 @@ External "$ref"s are not supported.
 
 - Severity: **error**
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/enum-primitives
 
@@ -191,40 +192,40 @@ Enum values must be strings, numbers, booleans, or null.
 
 - Severity: **error**
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/no-numeric-constraints
 
 Numerical constraints (minimum, maximum, multipleOf, ...) are not supported.
 
-> The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and state the constraint in "description", the way a field with "minimum": 100 keeps the description "Must be at least 100". The constraint then only holds as far as the model honours it, so keep validating the response against your original schema. The transformation is documented at https://platform.claude.com/docs/en/build-with-claude/structured-outputs#how-sdk-transformation-works.
+> The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and add the constraint to "description". The docs' example appends {minimum: 100} to the description; the fix states it in words instead, "Must be at least 100.", so it reads as an instruction to the model. The constraint then only holds as far as the model honours it, so keep validating the response against your original schema. The transformation is documented at https://platform.claude.com/docs/en/build-with-claude/structured-outputs#how-sdk-transformation-works.
 
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/no-string-length
 
 String length constraints (minLength, maxLength) are not supported.
 
-> The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and state the constraint in "description", the way a field with "minimum": 100 keeps the description "Must be at least 100". The constraint then only holds as far as the model honours it, so keep validating the response against your original schema. The transformation is documented at https://platform.claude.com/docs/en/build-with-claude/structured-outputs#how-sdk-transformation-works.
+> The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and add the constraint to "description". The docs' example appends {minimum: 100} to the description; the fix states it in words instead, "Must be at least 100.", so it reads as an instruction to the model. The constraint then only holds as far as the model honours it, so keep validating the response against your original schema. The transformation is documented at https://platform.claude.com/docs/en/build-with-claude/structured-outputs#how-sdk-transformation-works.
 
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/array-constraints
 
 The only supported array constraint is "minItems" of 0 or 1.
 
-> The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and state the constraint in "description", the way a field with "minimum": 100 keeps the description "Must be at least 100". The constraint then only holds as far as the model honours it, so keep validating the response against your original schema. The transformation is documented at https://platform.claude.com/docs/en/build-with-claude/structured-outputs#how-sdk-transformation-works. "minItems" is lowered to 1 instead of being removed, because 0 and 1 are supported.
+> The fix is the one the Anthropic SDKs apply when they transform a schema: remove the keyword and add the constraint to "description". The docs' example appends {minimum: 100} to the description; the fix states it in words instead, "Must be at least 100.", so it reads as an instruction to the model. The constraint then only holds as far as the model honours it, so keep validating the response against your original schema. The transformation is documented at https://platform.claude.com/docs/en/build-with-claude/structured-outputs#how-sdk-transformation-works. "minItems" is lowered to 1 instead of being removed, because 0 and 1 are supported.
 
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/unsupported-format
 
@@ -235,18 +236,28 @@ String "format" must be one of the documented formats.
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/allof-ref
 
-"allOf" may not contain "$ref".
+An "allOf" of two or more schemas may not have one that contains "$ref".
 
-> The fix puts the definition in the branch's place, which is all this takes: "allOf" is a supported keyword, and only a "$ref" inside one is not, so the "allOf" itself stays. A definition other subschemas reference too is copied rather than moved, and the fix title says so; one the inlining leaves with no references at all is removed, together with the "$defs" map it empties. A branch that carries a "$ref" beside other keywords is reported without a fix, because inlining would have to intersect the definition with those keywords, and so is a "$ref" that cannot be resolved or that names a definition referring back to itself.
+> The docs list as unsupported an "allOf" "with two or more schemas when one of them directly contains $ref, anyOf, or allOf", and "allOf" itself as supported, so the schema of an "allOf" of one is not reported, and neither is a keyword deeper inside a branch than the branch itself, under its properties or items. The fix puts the definition in the branch's place, which is all this takes: "allOf" is a supported keyword, so it stays. A definition other subschemas reference too is copied rather than moved, and the fix title says so; one the inlining leaves with no references at all is removed, together with the "$defs" map it empties. A branch that carries a "$ref" beside other keywords is reported without a fix, because inlining would have to intersect the definition with those keywords, and so is a "$ref" that cannot be resolved, that names a definition referring back to itself, or that names one holding a "$ref", "anyOf", or "allOf" of its own, which would leave a branch the docs reject just the same.
 
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
+
+### anthropic/allof-nested-composition
+
+An "allOf" of two or more schemas may not have one that contains "anyOf" or "allOf".
+
+> The docs list as unsupported an "allOf" "with two or more schemas when one of them directly contains $ref, anyOf, or allOf", and "allOf" itself as supported, so the schema of an "allOf" of one is not reported, and neither is a keyword deeper inside a branch than the branch itself, under its properties or items. anthropic/allof-ref reports the "$ref" this sentence also names. No fix is attached: merging the other branches into every option of an "anyOf" multiplies them, and a nested "allOf" lifted into the outer one may well bring a "$ref" or an "anyOf" up with it.
+
+- Severity: **error**
+- Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
+- Last verified: 2026-12-04
 
 ### anthropic/regex-features
 
@@ -254,7 +265,7 @@ Patterns may not use backreferences, lookahead/lookbehind, or word boundaries.
 
 - Severity: **error**
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/enum-casing
 
@@ -264,7 +275,7 @@ Enum or const values that differ only in capitalization can be returned with the
 
 - Severity: **warn**
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#invalid-outputs>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/strict-tools-limit
 
@@ -275,7 +286,7 @@ At most 20 tools of a request may set "strict": true.
 - Severity: **error**
 - Scope: **the whole request**, every strict schema in it at once
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#schema-complexity-limits>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/optional-parameters-limit
 
@@ -286,7 +297,7 @@ At most 24 optional parameters across all strict schemas of a request.
 - Severity: **error**
 - Scope: **the whole request**, every strict schema in it at once
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#schema-complexity-limits>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ### anthropic/union-parameters-limit
 
@@ -297,7 +308,7 @@ At most 16 parameters may use anyOf or type arrays across all strict schemas of 
 - Severity: **error**
 - Scope: **the whole request**, every strict schema in it at once
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#schema-complexity-limits>
-- Last verified: 2026-11-03
+- Last verified: 2026-12-04
 
 ## Gemini
 
