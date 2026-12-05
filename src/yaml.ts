@@ -367,7 +367,9 @@ export interface YamlFold {
    * Its lines of content: for a `>` block, past the block's indentation, without the empty lines
    * chomping drops; for a plain scalar, without their indentation, from the line it starts on;
    * for a quoted scalar, as the file spelled them, escapes and all, from the opening quote to
-   * the closing one, each without its indentation.
+   * the closing one, each without its indentation. Empty for a plain or quoted scalar inside a
+   * flow collection whose lines the file's no longer describe, as for one a fix moved deeper: it
+   * is wrapped afresh in the same style, its words filling each line, and `indent` is not read.
    */
   lines: string[];
   /**

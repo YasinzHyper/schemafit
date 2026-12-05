@@ -14,7 +14,8 @@
  * own, a flow collection the file wrapped over lines, as PyYAML wraps one past 80 columns,
  * wrapped where the file wrapped it, the collections and the plain or quoted scalars it wrapped
  * inside it included, as `yaml.safe_dump(schema, default_flow_style=True)` wraps a whole schema,
- * and in a file that wraps one, a flow collection that outgrows its line wrapped the same way,
+ * such a scalar the layout gives no lines for wrapped afresh at its words, in its quotes, and in
+ * a file that wraps one, a flow collection that outgrows its line wrapped the same way,
  * where it would go into block style, or inside a collection the file wrapped, stay on one line,
  * `{}` and `[]` for the empty collections, a folded block
  * scalar (`>`) for a string
@@ -587,7 +588,7 @@ function wrapOnto(
     // Where it goes after the line so far, which is where its lines are worked out from.
     const whole = `${head}${flowNode(item, where, layout)}${last ? closing : ""}`;
     const inner =
-      wrappedWithin(item, where, `${pen.line}${gap}${head}`.length, frame, layout) ??
+      wrappedWithin(item, where, `${pen.line}${gap}${head}`.length, frame, width, layout) ??
       (column + whole.length > room ? outgrownWithin(item, where, room - frame, frame, layout) : undefined);
     // What the entry puts on the line it starts on: all of it, or up to where it is wrapped.
     const first = inner === undefined ? whole : `${head}${inner.first}`;
@@ -639,15 +640,18 @@ function outgrownWithin(
  * How to write an entry of a collection wrapped over lines that the file wrapped over lines
  * itself onto the pen, given the column of the lines of the collection it is in: a collection
  * wrapped the same way, or a plain or quoted scalar spread over lines that would start at column
- * `start`, with what it puts on the line it starts on. Their columns are measured from `frame`.
- * Undefined for any other entry, and for a scalar the file's lines no longer hold, which go on one
- * line.
+ * `start`, with what it puts on the line it starts on. Their columns are measured from `frame`. A
+ * scalar the layout gives no lines for is wrapped afresh by `refilledLines` within `width`, the
+ * column the collection it is in wraps at, its lines two columns past those of that collection,
+ * as PyYAML indents a scalar it wraps. Undefined for any other entry, and for a scalar the file's
+ * lines no longer hold, or that would not read back wrapped afresh, which go on one line.
  */
 function wrappedWithin(
   value: unknown,
   pointer: string,
   start: number,
   frame: number,
+  width: number,
   layout: Layout,
 ): { first: string; write: (pen: Pen, held: number) => void } | undefined {
   const record = layout.flows.get(pointer);
@@ -660,19 +664,23 @@ function wrappedWithin(
   }
   const fold = layout.folds.get(pointer);
   if (typeof value !== "string" || fold === undefined || fold.style === ">" || fold.indent === undefined) return undefined;
-  const { style } = fold;
-  const column = frame + fold.indent;
-  const linesAt = (at: number): string[] | undefined => {
+  const { style, indent } = fold;
+  const refill = fold.lines.length === 0;
+  const columnOf = (held: number): number => (refill ? held + INDENT : frame + indent);
+  const linesAt = (at: number, column: number): string[] | undefined => {
+    if (refill) return refilledLines(value, style, at, column, width);
     const lines = style === "plain" ? plainLines(value, fold.lines, at, column) : quotedLines(value, fold.lines, style, at, column);
     // A plain scalar a fix added a comma or a bracket to would end there inside the collection.
     return style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
   };
-  const first = linesAt(start)?.[0];
+  // What goes on the line the scalar starts on does not depend on where the lines below it start.
+  const first = linesAt(start, frame + indent)?.[0];
   if (first === undefined) return undefined;
   return {
     first,
-    write: (pen) => {
-      const [opening = "", ...rest] = linesAt(pen.line.length) ?? [flowScalar(value, false)];
+    write: (pen, held) => {
+      const column = columnOf(held);
+      const [opening = "", ...rest] = linesAt(pen.line.length, column) ?? [flowScalar(value, false)];
       pen.line += opening;
       for (const line of rest) {
         pen.done.push(pen.line);
@@ -680,6 +688,39 @@ function wrappedWithin(
       }
     },
   };
+}
+
+/**
+ * A string the file wrapped over lines inside a flow collection, spelled as the file spelled it —
+ * plain, or between double or single quotes — and wrapped afresh: its words fill the line it
+ * starts on at column `start`, and each line below, at column `indent`, before the next starts,
+ * up to the word that would carry the line past column `width`. That is what a string becomes
+ * whose lines the file's no longer describe, as for one a fix moved deeper inside the
+ * collection, where the lines the file wrapped it on would no longer fit. A line is broken only
+ * at a single space between two words, which is the space the break reads back as. A plain string
+ * that now has to be quoted is double-quoted, and a single-quoted one that cannot be, such as one
+ * holding a line break, as well. Undefined where those lines would not read back as the string.
+ */
+function refilledLines(text: string, style: "plain" | '"' | "'", start: number, indent: number, width: number): string[] | undefined {
+  const spelled = style === "'" && !UNPRINTABLE.test(text) ? `'${text.replaceAll("'", "''")}'` : flowScalar(text, style === '"');
+  const [first = "", ...words] = spelled.split(/(?<=\S) (?=\S)/);
+  const lines: string[] = [];
+  let line = first;
+  let column = start;
+  for (const word of words) {
+    if (column + line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+      column = indent;
+    } else {
+      line = `${line} ${word}`;
+    }
+  }
+  lines.push(line);
+  // A plain scalar would end at a flow indicator or a comment, which `flowScalar` keeps out of one.
+  const plain = spelled === text;
+  if (plain && (!lines.every(inFlowPlain) || FLOW_START.test(lines[0] ?? ""))) return undefined;
+  return plainReadsAs(lines, text) ? lines : undefined;
 }
 
 /**
