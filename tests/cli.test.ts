@@ -1204,12 +1204,13 @@ additionalProperties: false
     // The wrap moves every entry two levels deeper, so no line of the file stays as it was: the
     // wrapper and what it holds are wrapped afresh, within the file's longest line, each nested
     // collection's lines two columns further in than those of the one around it, as PyYAML
-    // indents them, rather than the whole schema going into block style.
+    // indents them, rather than the whole schema going into block style. The description the
+    // file wrapped is wrapped afresh too, in its quotes, two columns further in than `title`.
     const written = await readFile(file, "utf8");
     expect(written).toBe(`{type: object, properties: {result: {type: array,
       description: "The tickets found in the thread, oldest first.", items: {
-        type: object, properties: {title: {type: string,
-            description: "A one-line summary of the ticket, written for the queue."},
+        type: object, properties: {title: {type: string, description: 'A one-line
+              summary of the ticket, written for the queue.'},
           status: {type: string, enum: [open, pending, closed]},
           tags: {type: [array, "null"], items: {type: string}, maxItems: 5}},
         required: [title, status, tags], additionalProperties: false}}},
@@ -1223,7 +1224,9 @@ additionalProperties: false
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");
     // What yaml.safe_dump(tool, default_flow_style=True, sort_keys=False) writes for a Responses
-    // function tool. The lines of the tool that hold none of its parameters stay as they were.
+    // function tool. The lines of the tool that hold none of its parameters stay as they were, and
+    // the description it wrapped fills its new line, as PyYAML, which breaks a line once it passes
+    // 80 columns, would wrap it there too.
     await writeFile(
       file,
       `{type: function, name: find_tickets, description: Find the tickets a thread mentions.,
@@ -1235,9 +1238,9 @@ additionalProperties: false
 
     expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
     expect(await readFile(file, "utf8")).toBe(`{type: function, name: find_tickets, description: Find the tickets a thread mentions.,
-  parameters: {type: object, properties: {result: {type: array,
-        description: "The tickets found in the thread, oldest first.", items: {
-          type: object, properties: {title: {type: string},
+  parameters: {type: object, properties: {result: {type: array, description: 'The
+          tickets found in the thread, oldest first.', items: {type: object,
+          properties: {title: {type: string},
             status: {type: string, enum: [open, pending, closed]}},
           required: [title, status], additionalProperties: false}}},
     required: [result], additionalProperties: false}}
@@ -1264,6 +1267,33 @@ parameters: {type: object, properties: {result: {type: array,
       items: {type: string, enum: [bug, feature, question]}}}, required: [result],
   additionalProperties: false}
 `);
+  });
+
+  it("--fix --write wraps a description inside a root openai/root-object wraps at its words, within the file's longest line", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "tickets.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    const text = `{type: array, description: The tickets a thread mentions., items: {type: object, properties: {
+      summary: {type: string, description: 'What the customer asked for, in one sentence,
+          and what is still open on the ticket after the last reply.'}, status: {
+        type: string, enum: [open, pending, closed]}}, required: [summary, status]}}
+`;
+    await writeFile(file, text);
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    // On one line, the description carried its line to 133 columns. Its words now fill each line
+    // up to the file's longest, in the file's quotes, two columns further in than the lines of
+    // `summary`, where PyYAML puts them too.
+    const written = await readFile(file, "utf8");
+    expect(written).toBe(`{type: object, properties: {result: {type: array, description: The tickets a thread mentions.,
+      items: {type: object, properties: {summary: {type: string, description: 'What the
+              customer asked for, in one sentence, and what is still open on the ticket after
+              the last reply.'}, status: {type: string, enum: [open, pending, closed]}},
+        required: [summary, status], additionalProperties: false}}}, required: [result],
+  additionalProperties: false}
+`);
+    const longest = (lines: string): number => Math.max(...lines.split("\n").map((line) => line.length));
+    expect(longest(written)).toBe(longest(text));
   });
 
   it("--fix --write keeps the brackets of a root openai/root-object wraps on lines of their own where the file put them there", async () => {

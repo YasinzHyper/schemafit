@@ -972,6 +972,59 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     );
   });
 
+  // The layout the CLI passes once openai/root-object has moved what a flow collection holds deeper,
+  // where the lines the file wrapped its strings on no longer fit.
+  const refilled = (layout: ReturnType<typeof readYaml>["layout"]) => ({ ...layout, folds: layout.folds.map((fold) => ({ ...fold, lines: [] })) });
+  const assigned = `{type: object, properties: {note: {type: string, description: 'Anything the courier
+        should know, such as a gate code.'}, owner: {type: string, description: Who the
+        ticket is assigned to}}}
+`;
+
+  it("wraps a string inside a flow collection afresh, in its quotes, where the layout gives no lines for it", () => {
+    const { value, layout } = readYaml(assigned);
+    const schema = value as { properties: Record<"note" | "owner", { description: string }> };
+    schema.properties.note.description = "Anything the courier should know, such as a gate code or the customer's own words for where to leave it.";
+    schema.properties.owner.description = "Who the ticket is assigned to once triage has looked at it and agreed on a team";
+    // Each fills its lines up to the file's longest, and goes on two columns further in than the
+    // lines of the collection it is in, the root at 2, `properties` at 4, and `note` at 6.
+    expect(stringifyYaml(schema, [], [], refilled(layout))).toBe(`{type: object, properties: {note: {type: string, description: 'Anything the courier
+        should know, such as a gate code or the customer''s own words for where to
+        leave it.'}, owner: {type: string, description: Who the ticket is assigned to
+        once triage has looked at it and agreed on a team}}}
+`);
+    // A double-quoted one keeps its escapes.
+    const quoted = readYaml(`{type: string, description: "Anything the courier should know:\\tsuch
+    as a gate code."}
+`);
+    const note = { ...(quoted.value as object), description: "Anything the courier should know:\tsuch as a gate code. Or where to leave it." };
+    expect(stringifyYaml(note, [], [], refilled(quoted.layout))).toBe(`{type: string, description: "Anything the courier should know:\\tsuch
+    as a gate code. Or where to leave it."}
+`);
+  });
+
+  it("double-quotes a plain string it wraps afresh once it holds a comma, and breaks no line at a run of spaces", () => {
+    const { value, layout } = readYaml(assigned);
+    const schema = value as { properties: { owner: { description: string } } };
+    schema.properties.owner.description = "Who the ticket is assigned to. An email, such as a@b.c,  or a team name that  triage agreed on";
+    // A line break reads back as one space, so a run of them stays inside a line.
+    expect(stringifyYaml(schema, [], [], refilled(layout))).toBe(`{type: object, properties: {note: {type: string, description: 'Anything the courier
+        should know, such as a gate code.'}, owner: {type: string, description: "Who
+        the ticket is assigned to. An email, such as a@b.c,  or a team name
+        that  triage agreed on"}}}
+`);
+  });
+
+  it("starts a new line for a string it wraps afresh whose first word does not fit on the line", () => {
+    const { value, layout } = readYaml(assigned);
+    const schema = value as { properties: { owner: { description: string } } };
+    schema.properties.owner.description = "https://example.com/a/very/long/path/that/does/not/fit/on/the/line/at/all is the page";
+    expect(stringifyYaml(schema, [], [], refilled(layout))).toBe(`{type: object, properties: {note: {type: string, description: 'Anything the courier
+        should know, such as a gate code.'}, owner: {type: string,
+      description: https://example.com/a/very/long/path/that/does/not/fit/on/the/line/at/all
+        is the page}}}
+`);
+  });
+
   it("writes a value as it would any other where the sequence the file held there is gone", () => {
     const { layout } = readYaml("type:\n  - string\n  - 'null'\n");
     expect(stringifyYaml({ type: "string" }, [], [], layout)).toBe("type: string\n");
