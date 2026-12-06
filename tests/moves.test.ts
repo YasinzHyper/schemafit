@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { movedPointer, pointerMover, rewrappedRoot } from "../src/moves.js";
 
-const rename = { ruleId: "openai/no-one-of", provider: "openai", path: "/properties/status", title: "" } as const;
+// What fix() reports for the rename: the fix names the entry it moves.
+const rename = {
+  ruleId: "openai/no-one-of",
+  provider: "openai",
+  path: "/properties/status",
+  title: "",
+  renames: [["/oneOf", "/anyOf"]],
+} as const;
 const wrap = { ruleId: "openai/root-object", provider: "openai", path: "", title: "" } as const;
 
 describe("movedPointer", () => {

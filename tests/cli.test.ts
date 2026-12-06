@@ -1639,7 +1639,7 @@ additionalProperties: false
 `);
   });
 
-  it("--fix --write carries a comment on a oneOf over to the anyOf it is renamed to", async () => {
+  it.each(["openai", "anthropic"])("--fix -p %s --write carries a comment on a oneOf over to the anyOf it is renamed to", async (provider) => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");
     await writeFile(
@@ -1647,7 +1647,7 @@ additionalProperties: false
       "type: object\nproperties:\n  status:\n    # One of two.\n    oneOf: # exclusive\n    # The ticket is still open.\n    - const: open\n    - const: closed\nrequired: [status]\n",
     );
 
-    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    const { code, stderr } = await cli(["--fix", "-p", provider, "--write", file]);
     expect(code).toBe(0);
     expect(stderr).not.toContain("comment");
     expect(await readFile(file, "utf8")).toBe(`type: object

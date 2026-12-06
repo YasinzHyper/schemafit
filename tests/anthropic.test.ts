@@ -170,6 +170,44 @@ describe("anthropic", () => {
     });
   });
 
+  it("no-one-of asks for anyOf and attaches the rename", () => {
+    const contact: JsonSchema = {
+      description: "Where to reach the customer.",
+      oneOf: [{ type: "string", format: "email" }, { type: "string", pattern: "^\\+[0-9]+$" }],
+    };
+    const [finding, ...rest] = findingsFor("anthropic", strictObject({ contact }));
+    expect(rest).toEqual([]);
+    expect([finding?.ruleId, finding?.severity, finding?.path]).toEqual(["anthropic/no-one-of", "error", "/properties/contact"]);
+    expect(finding?.fix?.title).toBe('Rename "oneOf" to "anyOf".');
+    expect(finding?.fix?.rewrite(contact)).toEqual({ description: contact.description, anyOf: contact.oneOf });
+
+    expect(ids(strictObject({ contact: { description: contact.description, anyOf: contact.oneOf } }))).toEqual([]);
+  });
+
+  it("no-one-of does not rename a oneOf beside type or properties into an anyOf the API rejects too", () => {
+    const status = { type: "string", oneOf: [{ const: "open" }, { const: "closed" }] };
+    const [beside] = findingsFor("anthropic", strictObject({ status }));
+    expect(beside?.ruleId).toBe("anthropic/no-one-of");
+    expect(beside?.fix).toBeUndefined();
+    expect(beside?.hint).toBe(
+      'Replace "oneOf" with "anyOf" and move "type" into each of its branches, since "anyOf" cannot sit beside it.',
+    );
+
+    const object = strictObject({ email: { type: "string" } }, { oneOf: [{ description: "a" }, { description: "b" }] });
+    const [root] = findingsFor("anthropic", object);
+    expect([root?.ruleId, root?.path, root?.fix]).toEqual(["anthropic/no-one-of", "", undefined]);
+    expect(root?.hint).toContain('move "type" and "properties" into each of its branches, since "anyOf" cannot sit beside them.');
+  });
+
+  it("no-not rejects the keyword, and leaves a property named not alone", () => {
+    const schema = strictObject({ name: { type: "string", not: { const: "" } } });
+    expect(findingsFor("anthropic", schema).map((finding) => [finding.ruleId, finding.severity, finding.path, finding.fix])).toEqual([
+      ["anthropic/no-not", "error", "/properties/name", undefined],
+    ]);
+
+    expect(ids(strictObject({ not: { type: "boolean" } }))).toEqual([]);
+  });
+
   it("optional-parameters-limit allows 24 optional parameters and rejects 25", () => {
     const optional = (count: number): JsonSchema => ({
       type: "object",

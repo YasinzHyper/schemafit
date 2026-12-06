@@ -41,7 +41,6 @@ export function pointerMover(schema: string, applied: AppliedFix): ((pointer: st
     const [from, to] = [joinPointer(at, folded), joinPointer(at, "description")];
     return (pointer) => renamed(pointer, from, to);
   }
-  if (applied.ruleId === "openai/no-one-of") return (pointer) => renamed(pointer, `${at}/oneOf`, `${at}/anyOf`);
   if (applied.ruleId !== "openai/root-object") return undefined;
   const wrapper = joinPointer(at, "properties", WRAPPER_KEY);
   return (pointer) => {

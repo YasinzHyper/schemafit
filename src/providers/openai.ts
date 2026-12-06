@@ -2,7 +2,7 @@ import { joinPointer } from "../pointer.js";
 import { inlinableRef, refOnly, resolveLocalRef } from "../refs.js";
 import type { JsonSchema, Provider, Rule, RuleMeta } from "../types.js";
 import { children, isJsonSchema, isObjectSchema, typesOf } from "../walk.js";
-import { additionalPropertiesFalse, allowedFormats, forbiddenKeywords } from "./shared.js";
+import { additionalPropertiesFalse, allowedFormats, forbiddenKeywords, noOneOf as noOneOfRule } from "./shared.js";
 
 const SOURCE = "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas";
 const VERIFIED = "2026-11-25";
@@ -504,23 +504,7 @@ const unsupportedComposition = forbiddenKeywords(
   },
 );
 
-/**
- * The same schema with its `oneOf` renamed to `anyOf`, keeping the branches and the
- * position of the keyword. Returns null when there is nothing safe to rename: a `oneOf`
- * that is not a list of branches, or a schema that already has an `anyOf`, which would
- * be overwritten.
- */
-function oneOfAsAnyOf(schema: JsonSchema): JsonSchema | null {
-  if (!Array.isArray(schema.oneOf) || "anyOf" in schema) return null;
-  const rewritten: JsonSchema = {};
-  for (const [keyword, value] of Object.entries(schema)) {
-    if (keyword === "oneOf") rewritten.anyOf = value;
-    else rewritten[keyword] = value;
-  }
-  return rewritten;
-}
-
-const noOneOf = forbiddenKeywords(
+const noOneOf = noOneOfRule(
   meta("no-one-of", {
     severity: "error",
     summary: 'Unions must use "anyOf"; "oneOf" is not supported.',
@@ -529,19 +513,6 @@ const noOneOf = forbiddenKeywords(
       "which widens the union from exactly one matching branch to at least one; make the branches mutually " +
       'exclusive if that matters. A schema that already has an "anyOf" of its own is left to be merged by hand.',
     fixable: true,
-  }),
-  ["oneOf"],
-  (_keyword, node) => ({
-    message: '"oneOf" is not supported.',
-    hint: 'Replace "oneOf" with "anyOf".',
-    ...(oneOfAsAnyOf(node.schema)
-      ? {
-          fix: {
-            title: 'Rename "oneOf" to "anyOf".',
-            rewrite: (schema: JsonSchema) => oneOfAsAnyOf(schema) ?? schema,
-          },
-        }
-      : {}),
   }),
 );
 
