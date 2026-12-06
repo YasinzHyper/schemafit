@@ -155,6 +155,8 @@ Models: Structured outputs (output_config.format and strict tool use)
 | [`anthropic/unsupported-format`](#anthropicunsupported-format) | error | String "format" must be one of the documented formats. |
 | [`anthropic/allof-ref`](#anthropicallof-ref) | error | An "allOf" of two or more schemas may not have one that contains "$ref". |
 | [`anthropic/allof-nested-composition`](#anthropicallof-nested-composition) | error | An "allOf" of two or more schemas may not have one that contains "anyOf" or "allOf". |
+| [`anthropic/no-one-of`](#anthropicno-one-of) | error | "oneOf" is not supported; use "anyOf" instead. |
+| [`anthropic/no-not`](#anthropicno-not) | error | "not" is not supported. |
 | [`anthropic/regex-features`](#anthropicregex-features) | error | Patterns may not use backreferences, lookahead/lookbehind, or word boundaries. |
 | [`anthropic/enum-casing`](#anthropicenum-casing) | warn | Enum or const values that differ only in capitalization can be returned with the wrong casing. |
 | [`anthropic/strict-tools-limit`](#anthropicstrict-tools-limit) | error | At most 20 tools of a request may set "strict": true. |
@@ -254,6 +256,27 @@ An "allOf" of two or more schemas may not have one that contains "$ref".
 An "allOf" of two or more schemas may not have one that contains "anyOf" or "allOf".
 
 > The docs list as unsupported an "allOf" "with two or more schemas when one of them directly contains $ref, anyOf, or allOf", and "allOf" itself as supported, so the schema of an "allOf" of one is not reported, and neither is a keyword deeper inside a branch than the branch itself, under its properties or items. anthropic/allof-ref reports the "$ref" this sentence also names. No fix is attached: merging the other branches into every option of an "anyOf" multiplies them, and a nested "allOf" lifted into the outer one may well bring a "$ref" or an "anyOf" up with it.
+
+- Severity: **error**
+- Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
+- Last verified: 2026-12-04
+
+### anthropic/no-one-of
+
+"oneOf" is not supported; use "anyOf" instead.
+
+> The docs list "oneOf" as not supported and say to use "anyOf" instead. The fix renames it, which widens the union from exactly one matching branch to at least one; make the branches mutually exclusive if that matters. The same list rejects an "anyOf" in the same schema object as "type" or "properties", so a "oneOf" beside either is not renamed into a schema the API rejects as well: the hint says to move them into each branch first. A schema that already has an "anyOf" of its own is left to be merged by hand.
+
+- Severity: **error**
+- Fixable: **yes**, with `--fix`
+- Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>
+- Last verified: 2026-12-04
+
+### anthropic/no-not
+
+"not" is not supported.
+
+> The docs list "not" as not supported. No fix is attached, because dropping it would let through the values it excluded, and there is no general way to say the same thing positively.
 
 - Severity: **error**
 - Source: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations>

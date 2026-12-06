@@ -16,6 +16,7 @@ import {
   allowedFormats,
   forbiddenKeywords,
   moveToDescription,
+  noOneOf as noOneOfRule,
   optionalFix,
 } from "./shared.js";
 
@@ -292,6 +293,43 @@ const allOfNestedComposition: Rule = {
   },
 };
 
+/**
+ * The keywords the docs name as not supported in the same schema object as an `anyOf`:
+ * "keywords such as `type` or `properties` (annotations such as `title` and `description`
+ * are fine)". Only the two named are certain, so only they hold the `oneOf` rename back.
+ */
+const NOT_BESIDE_ANY_OF = ["type", "properties"];
+
+const noOneOf = noOneOfRule(
+  meta("no-one-of", {
+    severity: "error",
+    summary: '"oneOf" is not supported; use "anyOf" instead.',
+    fixable: true,
+    notes:
+      'The docs list "oneOf" as not supported and say to use "anyOf" instead. The fix renames it, which widens ' +
+      "the union from exactly one matching branch to at least one; make the branches mutually exclusive if that " +
+      'matters. The same list rejects an "anyOf" in the same schema object as "type" or "properties", so a ' +
+      '"oneOf" beside either is not renamed into a schema the API rejects as well: the hint says to move them ' +
+      'into each branch first. A schema that already has an "anyOf" of its own is left to be merged by hand.',
+  }),
+  NOT_BESIDE_ANY_OF,
+);
+
+const noNot = forbiddenKeywords(
+  meta("no-not", {
+    severity: "error",
+    summary: '"not" is not supported.',
+    notes:
+      'The docs list "not" as not supported. No fix is attached, because dropping it would let through the ' +
+      "values it excluded, and there is no general way to say the same thing positively.",
+  }),
+  ["not"],
+  () => ({
+    message: '"not" is not supported.',
+    hint: 'List the values that are allowed with "enum" or "anyOf", or state the exclusion in "description" and check it in your code.',
+  }),
+);
+
 /** Regex constructs the docs list as unsupported, found by a single left-to-right scan. */
 export function unsupportedRegexFeatures(pattern: string): string[] {
   const found = new Set<string>();
@@ -550,6 +588,8 @@ export const anthropic: Provider = {
     ),
     allOfRef,
     allOfNestedComposition,
+    noOneOf,
+    noNot,
     regexFeatures,
     enumCasing,
   ],

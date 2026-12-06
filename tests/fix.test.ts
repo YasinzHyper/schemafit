@@ -119,6 +119,31 @@ describe("fix", () => {
     expect(lint(schema, { providers: ["openai"] }).findings).toEqual([]);
   });
 
+  it.each(["openai", "anthropic"] as const)("names the entry the %s oneOf rename moves", (provider) => {
+    const result = fix(strictObject({ kind: { oneOf: [{ type: "string" }, { type: "number" }] } }), { providers: [provider] });
+
+    expect(result.schema).toEqual(strictObject({ kind: { anyOf: [{ type: "string" }, { type: "number" }] } }));
+    expect(result.applied).toEqual([
+      {
+        ruleId: `${provider}/no-one-of`,
+        provider,
+        path: "/properties/kind",
+        title: 'Rename "oneOf" to "anyOf".',
+        renames: [["/oneOf", "/anyOf"]],
+      },
+    ]);
+    expect(result.findings).toEqual([]);
+  });
+
+  it("keeps the Anthropic rename from putting an anyOf beside a type", () => {
+    const status = { type: "string", oneOf: [{ const: "open" }, { const: "closed" }] };
+    const result = fix(strictObject({ status }), { providers: ["anthropic"] });
+
+    expect(result.schema).toEqual(strictObject({ status }));
+    expect(result.applied).toEqual([]);
+    expect(result.findings.map((finding) => finding.ruleId)).toEqual(["anthropic/no-one-of"]);
+  });
+
   it("leaves a oneOf that sits next to an anyOf for a human", () => {
     const union = { anyOf: [{ type: "string" }], oneOf: [{ type: "integer" }] };
     const result = fix(
@@ -1050,8 +1075,8 @@ describe("fix", () => {
     });
     const result = fix(schema, { providers: ["openai", "anthropic"] });
 
-    // OpenAI asked for the `oneOf` rename, Anthropic for the `minimum` it does not
-    // support. Neither provider's rewrite undid the other's.
+    // Both asked for the `oneOf` rename, which is applied once, and Anthropic for the
+    // `minimum` it does not support. Neither provider's rewrite undid the other's.
     expect(result.schema).toEqual(
       strictObject({
         kind: { anyOf: [{ type: "string" }, { type: "number" }] },

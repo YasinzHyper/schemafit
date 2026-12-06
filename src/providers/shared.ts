@@ -144,6 +144,61 @@ export function forbiddenKeywords(
   };
 }
 
+/**
+ * The same schema with its `oneOf` renamed to `anyOf`, keeping the branches and the
+ * position of the keyword. Returns null when there is nothing safe to rename: a `oneOf`
+ * that is not a list of branches, or a schema that already has an `anyOf`, which would
+ * be overwritten.
+ */
+function oneOfAsAnyOf(schema: JsonSchema): JsonSchema | null {
+  if (!Array.isArray(schema.oneOf) || "anyOf" in schema) return null;
+  const rewritten: JsonSchema = {};
+  for (const [keyword, value] of Object.entries(schema)) {
+    if (keyword === "oneOf") rewritten.anyOf = value;
+    else rewritten[keyword] = value;
+  }
+  return rewritten;
+}
+
+function quotedList(keywords: readonly string[]): string {
+  const quoted = keywords.map((keyword) => `"${keyword}"`);
+  return quoted.length <= 1 ? quoted.join("") : `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`;
+}
+
+/**
+ * Rule: no `oneOf`, with a fix that renames it to `anyOf`, the union keyword the provider
+ * documents instead. `notBesideAnyOf` lists keywords the provider rejects beside an
+ * `anyOf`: where one of them sits beside the `oneOf`, the rename would only trade one
+ * unsupported construct for another, so the finding says how to restructure it instead.
+ */
+export function noOneOf(meta: RuleMeta, notBesideAnyOf: readonly string[] = []): Rule {
+  return forbiddenKeywords(meta, ["oneOf"], (_keyword, node) => {
+    const beside = notBesideAnyOf.filter((keyword) => keyword in node.schema);
+    if (beside.length > 0) {
+      return {
+        message: '"oneOf" is not supported.',
+        hint:
+          `Replace "oneOf" with "anyOf" and move ${quotedList(beside)} into each of its branches, ` +
+          `since "anyOf" cannot sit beside ${beside.length === 1 ? "it" : "them"}.`,
+      };
+    }
+    return {
+      message: '"oneOf" is not supported.',
+      hint: 'Replace "oneOf" with "anyOf".',
+      ...(oneOfAsAnyOf(node.schema)
+        ? {
+            fix: {
+              title: 'Rename "oneOf" to "anyOf".',
+              rewrite: (schema: JsonSchema) => oneOfAsAnyOf(schema) ?? schema,
+              // A comment on the "oneOf", or on one of its branches, goes with it to the "anyOf".
+              renames: [["/oneOf", "/anyOf"]],
+            },
+          }
+        : {}),
+    };
+  });
+}
+
 function count(value: number, noun: string, plural = `${noun}s`): string {
   return `${value} ${value === 1 ? noun : plural}`;
 }
