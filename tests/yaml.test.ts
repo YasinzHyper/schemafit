@@ -1002,8 +1002,14 @@ type: [string,
       ["/required", undefined],
     ]);
     expect(layout.folds).toEqual([
-      { pointer: "/description", style: "'", lines: ["'A support ticket as the customer filed it, and the state", "it is in now.'"], indent: 4 },
-      { pointer: "/properties/assignee/description", style: "plain", lines: ["Who to assign it to. Omit to leave it in", "the queue for triage."], indent: 8 },
+      { pointer: "/description", style: "'", lines: ["'A support ticket as the customer filed it, and the state", "it is in now.'"], indent: 4, width: 85 },
+      {
+        pointer: "/properties/assignee/description",
+        style: "plain",
+        lines: ["Who to assign it to. Omit to leave it in", "the queue for triage."],
+        indent: 8,
+        width: 82,
+      },
     ]);
   });
 
@@ -1013,7 +1019,22 @@ type: [string,
       { pointer: "/0/items", kind: "mapping", padded: false, width: 40, wrap: { lines: [3], trailing: false, width: 38 } },
       { pointer: "/0/items/enum", kind: "sequence", padded: false, width: 20, wrap: { lines: [1, 1], entries: 6, trailing: false, width: 18 } },
     ]);
-    expect(layout.folds).toEqual([{ pointer: "/0/items/description", style: "plain", lines: ["one", "two"], indent: 4 }]);
+    expect(layout.folds).toEqual([{ pointer: "/0/items/description", style: "plain", lines: ["one", "two"], indent: 4, width: 38 }]);
+  });
+
+  it("records where the longest line of a scalar wrapped inside a flow collection ends, and not what follows it on its last line", () => {
+    const { layout } = readYaml(`{type: string, description: A short line,
+  examples: ['one', "and a much longer second line than the
+    first one"], title: Something that does not end the scalar}
+`);
+    // The last line of each scalar holds more of the collection after it, which is not the scalar's.
+    expect(layout.folds).toEqual([
+      { pointer: "/examples/1", style: '"', lines: ['"and a much longer second line than the', 'first one"'], indent: 4, width: 59 },
+    ]);
+    const plain = readYaml("{description: a\n  much longer line than the first one, type: string}\n");
+    expect(plain.layout.folds).toEqual([
+      { pointer: "/description", style: "plain", lines: ["a", "much longer line than the first one"], indent: 2, width: 37 },
+    ]);
   });
 
   it.each([
