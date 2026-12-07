@@ -941,12 +941,65 @@ required: [status, assignee_email, customer_reference, escalation_reason,
 `);
   });
 
-  it("writes a plain scalar wrapped inside a flow collection on one line, quoted, once a fix adds a comma to it", () => {
-    const { layout } = readYaml("{type: string, description: The page the\n    ticket links to, format: uri}\n");
-    const value = { type: "string", description: "The page the ticket links to Must be an absolute URI, such as https://example.com/a." };
-    expect(stringifyYaml(value, [], [], layout)).toBe(
-      '{type: string,\n  description: "The page the ticket links to Must be an absolute URI, such as https://example.com/a."}\n',
-    );
+  it("wraps a plain scalar wrapped inside a flow collection afresh, double-quoted, once a fix adds a comma to it, where the file wrapped it", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    const { layout } = readYaml(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      format: uri, description: The address of the page the user wants to keep as
+        it appears in the address bar of the browser.}}, required: [title, url], additionalProperties: false}
+`);
+    const value = {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The title of the page as the user would read it in a list of saved links." },
+        url: {
+          type: "string",
+          description:
+            "The address of the page the user wants to keep as it appears in the address bar of the browser. Must be an absolute URI, such as https://example.com/a.",
+        },
+      },
+      required: ["title", "url"],
+      additionalProperties: false,
+    };
+    // A comma ends a plain scalar inside a flow collection, so the description is quoted, and its
+    // words fill each line up to column 81, where the file's longest line of it ended, rather than
+    // all going on one line of 175. Its lines below the first start where the file started them.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      description: "The address of the page the user wants to keep as it appears
+        in the address bar of the browser. Must be an absolute URI, such as
+        https://example.com/a."}}, required: [title, url], additionalProperties: false}
+`);
+  });
+
+  it("wraps a sentence a fix added to a scalar wrapped inside a flow collection where the file wrapped it, once the fix drops an entry before it", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    const { layout } = readYaml(`{type: object, properties: {code: {type: string, maxLength: 8, description: The short
+        code the warehouse prints on the label of every parcel it ships out.}, note: {
+      type: string, minLength: 1, description: 'Anything the courier should know,
+        such as a gate code or a safe place to leave it.'}}, required: [code, note],
+  additionalProperties: false}
+`);
+    const value = {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "The short code the warehouse prints on the label of every parcel it ships out. Must be at most 8 characters long." },
+        note: { type: "string", description: "Anything the courier should know, such as a gate code or a safe place to leave it. Must be at least 1 character long." },
+      },
+      required: ["code", "note"],
+      additionalProperties: false,
+    };
+    // Each description starts further left once the length before it is gone, so its first line is
+    // shorter than the file wrote it, and the sentence still fills its lines up to the column that
+    // line ended at, 85 and 81, rather than up to where the shortened line now ends.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {code: {type: string, description: The short
+        code the warehouse prints on the label of every parcel it ships out. Must be
+        at most 8 characters long.}, note: {
+      type: string, description: 'Anything the courier should know,
+        such as a gate code or a safe place to leave it. Must be at least 1
+        character long.'}}, required: [code, note],
+  additionalProperties: false}
+`);
   });
 
   it("quotes a string holding a '?' inside a flow collection, which PyYAML ends a plain scalar at", () => {
@@ -962,14 +1015,13 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     );
   });
 
-  it("writes a plain scalar holding a '?' that a file wrapped inside a flow collection on one line, quoted", () => {
+  it("wraps a plain scalar holding a '?' that a file wrapped inside a flow collection afresh, double-quoted", () => {
     // YAML 1.2 reads the '?' as a character, so this reader does, but PyYAML refuses the file.
     const { value, layout } = readYaml("{type: string, description: Is the ticket\n    urgent? Say so here., maxLength: 80}\n");
     const { maxLength: _, ...rest } = value as { description: string; maxLength: number };
     const fixed = { ...rest, description: `${rest.description} Must be at most 80 characters long.` };
-    expect(stringifyYaml(fixed, [], [], layout)).toBe(
-      '{type: string,\n  description: "Is the ticket urgent? Say so here. Must be at most 80 characters long."}\n',
-    );
+    // Within column 41, where the file's first line of it ended, the quote taking a column of its own.
+    expect(stringifyYaml(fixed, [], [], layout)).toBe('{type: string, description: "Is the\n    ticket urgent? Say so here. Must be\n    at most 80 characters long."}\n');
   });
 
   // The layout the CLI passes once openai/root-object has moved what a flow collection holds deeper,

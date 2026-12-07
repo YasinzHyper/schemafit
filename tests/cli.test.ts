@@ -1296,6 +1296,32 @@ parameters: {type: object, properties: {result: {type: array,
     expect(longest(written)).toBe(longest(text));
   });
 
+  it("--fix --write wraps a plain description that a dropped format adds a comma to at its words, double-quoted, where the file wrapped it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "bookmark.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    await writeFile(
+      file,
+      `{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      format: uri, description: The address of the page the user wants to keep as
+        it appears in the address bar of the browser.}}, required: [title, url], additionalProperties: false}
+`,
+    );
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    // The sentence the dropped format adds holds a comma, which would end a plain scalar inside a
+    // flow collection. On one line, double-quoted, the description carried its line to 175
+    // columns; its words now fill each line up to column 81, where the file's line of it ended.
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      description: "The address of the page the user wants to keep as it appears
+        in the address bar of the browser. Must be an absolute URI, such as
+        https://example.com/a."}}, required: [title, url], additionalProperties: false}
+`);
+    expect((await cli(["-p", "openai", file])).code).toBe(0);
+  });
+
   it("--fix --write keeps the brackets of a root openai/root-object wraps on lines of their own where the file put them there", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "labels.yaml");

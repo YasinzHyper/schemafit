@@ -14,7 +14,9 @@
  * own, a flow collection the file wrapped over lines, as PyYAML wraps one past 80 columns,
  * wrapped where the file wrapped it, the collections and the plain or quoted scalars it wrapped
  * inside it included, as `yaml.safe_dump(schema, default_flow_style=True)` wraps a whole schema,
- * such a scalar the layout gives no lines for wrapped afresh at its words, in its quotes, and in
+ * such a scalar the layout gives no lines for wrapped afresh at its words, in its quotes, and one
+ * those lines no longer hold, such as a plain one a fix added a comma to, wrapped afresh at the
+ * column the file wrapped it at, double-quoted where it can no longer be plain, and in
  * a file that wraps one, a flow collection that outgrows its line wrapped the same way,
  * where it would go into block style, or inside a collection the file wrapped, stay on one line,
  * `{}` and `[]` for the empty collections, a folded block
@@ -643,8 +645,11 @@ function outgrownWithin(
  * `start`, with what it puts on the line it starts on. Their columns are measured from `frame`. A
  * scalar the layout gives no lines for is wrapped afresh by `refilledLines` within `width`, the
  * column the collection it is in wraps at, its lines two columns past those of that collection,
- * as PyYAML indents a scalar it wraps. Undefined for any other entry, and for a scalar the file's
- * lines no longer hold, or that would not read back wrapped afresh, which go on one line.
+ * as PyYAML indents a scalar it wraps. One the file's lines no longer hold, such as a plain one a
+ * fix added a comma or a bracket to, which would end there and so has to be double-quoted, is
+ * wrapped afresh too, at the column the file's longest line of it ends at and with its lines
+ * where the file started them. Undefined for any other entry, and for a scalar that would not
+ * read back wrapped afresh, which goes on one line.
  */
 function wrappedWithin(
   value: unknown,
@@ -669,9 +674,12 @@ function wrappedWithin(
   const columnOf = (held: number): number => (refill ? held + INDENT : frame + indent);
   const linesAt = (at: number, column: number): string[] | undefined => {
     if (refill) return refilledLines(value, style, at, column, width);
-    const lines = style === "plain" ? plainLines(value, fold.lines, at, column) : quotedLines(value, fold.lines, style, at, column);
-    // A plain scalar a fix added a comma or a bracket to would end there inside the collection.
-    return style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
+    const end = fold.width === undefined ? undefined : frame + fold.width;
+    const lines = style === "plain" ? plainLines(value, fold.lines, at, column, end) : quotedLines(value, fold.lines, style, at, column, end);
+    // A plain scalar a fix added a comma or a bracket to would end there inside the collection,
+    // so it is wrapped afresh, double-quoted, as is any string the file's lines no longer hold.
+    const kept = style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
+    return kept ?? refilledLines(value, style, at, column, end ?? width);
   };
   // What goes on the line the scalar starts on does not depend on where the lines below it start.
   const first = linesAt(start, frame + indent)?.[0];
@@ -696,10 +704,11 @@ function wrappedWithin(
  * starts on at column `start`, and each line below, at column `indent`, before the next starts,
  * up to the word that would carry the line past column `width`. That is what a string becomes
  * whose lines the file's no longer describe, as for one a fix moved deeper inside the
- * collection, where the lines the file wrapped it on would no longer fit. A line is broken only
- * at a single space between two words, which is the space the break reads back as. A plain string
- * that now has to be quoted is double-quoted, and a single-quoted one that cannot be, such as one
- * holding a line break, as well. Undefined where those lines would not read back as the string.
+ * collection, where the lines the file wrapped it on would no longer fit, or that those lines no
+ * longer hold, as for a plain one a fix added a comma to. A line is broken only at a single space
+ * between two words, which is the space the break reads back as. A plain string that now has to
+ * be quoted is double-quoted, and a single-quoted one that cannot be, such as one holding a line
+ * break, as well. Undefined where those lines would not read back as the string.
  */
 function refilledLines(text: string, style: "plain" | '"' | "'", start: number, indent: number, width: number): string[] | undefined {
   const spelled = style === "'" && !UNPRINTABLE.test(text) ? `'${text.replaceAll("'", "''")}'` : flowScalar(text, style === '"');
@@ -933,10 +942,13 @@ function foldedBlock(text: string, wrapped: readonly string[]): { header: string
  * A string as the plain scalar a file spread over lines, on the lines the file wrapped it on,
  * the first of them after the key at column `start` and the rest at column `indent`: the same
  * lines for the same string, and for one a fix added a sentence to, those lines with the
- * sentence after the last of them, wrapped where the file's longest line ends. Undefined for any
- * other string, and for one those lines would not read back as.
+ * sentence after the last of them, wrapped where the file's longest line ends: at column `end`
+ * where the file says where that is, as it does for a scalar inside a flow collection, since a
+ * fix that drops an entry before the scalar moves its first line, and otherwise where the lines
+ * end from where they now start. Undefined for any other string, and for one those lines would
+ * not read back as.
  */
-function plainLines(text: string, wrapped: readonly string[], start: number, indent: number): string[] | undefined {
+function plainLines(text: string, wrapped: readonly string[], start: number, indent: number, end?: number): string[] | undefined {
   const [first = ""] = wrapped;
   // What the first line starts with is read as an indicator, which `- ` would make a sequence of
   // under a dash. What the scalar reads as is the folded string's to say, not its first line's:
@@ -946,7 +958,7 @@ function plainLines(text: string, wrapped: readonly string[], start: number, ind
   const before = plainValue(wrapped);
   if (before === undefined || !text.startsWith(`${before} `)) return undefined;
   const sentence = text.slice(before.length + 1);
-  const width = Math.max(...wrapped.map((line, index) => (index === 0 ? start : indent) + line.length)) - indent;
+  const width = (end ?? Math.max(...wrapped.map((line, index) => (index === 0 ? start : indent) + line.length))) - indent;
   const extended = [...wrapped.slice(0, -1), ...wrapWords(wrapped[wrapped.length - 1] ?? "", sentence, width)];
   if (plainReadsAs(extended, text)) return extended;
   const appended = [...wrapped.slice(0, -1), `${wrapped[wrapped.length - 1] ?? ""} ${sentence}`];
@@ -957,12 +969,20 @@ function plainLines(text: string, wrapped: readonly string[], start: number, ind
  * A string as the quoted scalar a file spread over lines, on the lines the file wrapped it on,
  * spelled as the file spelled them: the same lines for the same string, and for one a fix added
  * a sentence to, those lines with the sentence before the closing quote, escaped for the quotes
- * the file used and wrapped where the file's longest line ends. A string that ends in white space,
+ * the file used and wrapped where the file's longest line ends, at column `end` where the file
+ * says where that is, as `plainLines` wraps one. A string that ends in white space,
  * as one does when its closing quote sits on a line of its own, may have had that white space
  * trimmed before the sentence was added, as a fix does, and then the lines that held only it go.
  * Undefined for any other string, and for one those lines would not read back as.
  */
-function quotedLines(text: string, wrapped: readonly string[], mark: '"' | "'", start: number, indent: number): string[] | undefined {
+function quotedLines(
+  text: string,
+  wrapped: readonly string[],
+  mark: '"' | "'",
+  start: number,
+  indent: number,
+  end?: number,
+): string[] | undefined {
   const last = wrapped[wrapped.length - 1] ?? "";
   if (wrapped.length < 2 || !wrapped[0]?.startsWith(mark) || !last.endsWith(mark)) return undefined;
   if (plainReadsAs(wrapped, text)) return [...wrapped];
@@ -974,7 +994,7 @@ function quotedLines(text: string, wrapped: readonly string[], mark: '"' | "'", 
   if (kept === "" || !text.startsWith(`${kept} `)) return undefined;
   const added = text.slice(kept.length + 1);
   const sentence = mark === '"' ? quote(added).slice(1, -1) : added.replaceAll("'", "''");
-  const width = Math.max(...wrapped.map((line, index) => (index === 0 ? start : indent) + line.length)) - indent;
+  const width = (end ?? Math.max(...wrapped.map((line, index) => (index === 0 ? start : indent) + line.length))) - indent;
   // The lines up to the closing quote, without what the trimmed string no longer holds: a line
   // that held nothing but the quote, the empty lines above it, and the spaces that end the last.
   const body = [...wrapped.slice(0, -1), last.slice(0, -1)];

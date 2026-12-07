@@ -380,6 +380,13 @@ export interface YamlFold {
    * its key.
    */
   indent?: number;
+  /**
+   * For a plain or quoted scalar inside a flow collection, how many columns past where `indent` is
+   * measured from its longest line ends: the first, which runs on to the end of the line it opens
+   * on, or one below it. That is where the file wraps its text, which a string its lines no longer
+   * hold is wrapped afresh at. Absent for a scalar in block context.
+   */
+  width?: number;
 }
 
 /**
@@ -1177,7 +1184,8 @@ function readQuotedOver(scanner: Scanner, at: string | undefined): string {
   if (indents.size > 1 || indent <= 0) return value;
   const middle = between.map(({ raw }) => raw.replace(/^[ \t]+/, "").replace(/^[ \t]*$/, ""));
   const lines = [written, ...middle, scanner.text.slice(0, scanner.pos)];
-  more.state.folds.push({ pointer: at, style: written[0] === '"' ? '"' : "'", lines, indent });
+  const width = foldWidth(opened, lines, baseOf(more.opened), indent);
+  more.state.folds.push({ pointer: at, style: written[0] === '"' ? '"' : "'", lines, indent, width });
   more.state.held.add(at);
   return value;
 }
@@ -1522,10 +1530,21 @@ function readPlain(scanner: Scanner, inFlow: boolean, at?: string): string {
   const [column] = indents;
   const indent = column === undefined ? 0 : column - baseOf(more.opened);
   if (at !== undefined && indents.size === 1 && indent > 0) {
-    more.state.folds.push({ pointer: at, style: "plain", lines: [...content], indent });
+    const width = foldWidth(opened, content, baseOf(more.opened), indent);
+    more.state.folds.push({ pointer: at, style: "plain", lines: [...content], indent, width });
     more.state.held.add(at);
   }
   return fold(content);
+}
+
+/**
+ * How many columns past `base` the longest line of a scalar spread over lines inside a flow
+ * collection ends: the first, which runs on to the end of `opened`, the line it opens on, since
+ * only a scalar that does carries on below it, or one of the lines below, which all start
+ * `indent` columns past `base`.
+ */
+function foldWidth(opened: Line, lines: readonly string[], base: number, indent: number): number {
+  return Math.max(opened.indent + opened.text.length - base, ...lines.slice(1).map((line) => indent + line.trimEnd().length));
 }
 
 /**
