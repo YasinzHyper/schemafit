@@ -14,9 +14,11 @@
  * own, a flow collection the file wrapped over lines, as PyYAML wraps one past 80 columns,
  * wrapped where the file wrapped it, the collections and the plain or quoted scalars it wrapped
  * inside it included, as `yaml.safe_dump(schema, default_flow_style=True)` wraps a whole schema,
- * such a scalar the layout gives no lines for wrapped afresh at its words, in its quotes, and one
+ * such a scalar the layout gives no lines for wrapped afresh at its words, in its quotes, one
  * those lines no longer hold, such as a plain one a fix added a comma to, wrapped afresh at the
- * column the file wrapped it at, double-quoted where it can no longer be plain, and in
+ * column the file wrapped it at, double-quoted where it can no longer be plain, and a string the
+ * file kept on one line inside such a collection, or one a fix adds there, wrapped afresh within
+ * the collection's longest line once no line of its own holds it, and in
  * a file that wraps one, a flow collection that outgrows its line wrapped the same way,
  * where it would go into block style, or inside a collection the file wrapped, stay on one line,
  * `{}` and `[]` for the empty collections, a folded block
@@ -551,7 +553,9 @@ interface Pen {
  * collection it nests. Spaced inside its brackets as the file spaced it, with `padded`, where an
  * entry follows the opening one or precedes the closing one on its line. An entry that is a
  * collection too long for a line of its own is wrapped onto the lines below too, rather than
- * left on one line however long it grows, since block style is no option inside a flow collection.
+ * left on one line however long it grows, since block style is no option inside a flow collection,
+ * and a string that a line of its own no longer holds within the file's longest line is wrapped
+ * onto them at its words.
  */
 function wrapOnto(
   pen: Pen,
@@ -590,7 +594,7 @@ function wrapOnto(
     // Where it goes after the line so far, which is where its lines are worked out from.
     const whole = `${head}${flowNode(item, where, layout)}${last ? closing : ""}`;
     const inner =
-      wrappedWithin(item, where, `${pen.line}${gap}${head}`.length, frame, width, layout) ??
+      wrappedWithin(item, where, `${pen.line}${gap}${head}`.length, frame, width, column + whole.length > width, layout) ??
       (column + whole.length > room ? outgrownWithin(item, where, room - frame, frame, layout) : undefined);
     // What the entry puts on the line it starts on: all of it, or up to where it is wrapped.
     const first = inner === undefined ? whole : `${head}${inner.first}`;
@@ -643,13 +647,15 @@ function outgrownWithin(
  * itself onto the pen, given the column of the lines of the collection it is in: a collection
  * wrapped the same way, or a plain or quoted scalar spread over lines that would start at column
  * `start`, with what it puts on the line it starts on. Their columns are measured from `frame`. A
- * scalar the layout gives no lines for is wrapped afresh by `refilledLines` within `width`, the
- * column the collection it is in wraps at, its lines two columns past those of that collection,
- * as PyYAML indents a scalar it wraps. One the file's lines no longer hold, such as a plain one a
+ * scalar the layout gives no lines for is wrapped afresh by `refilledWithin` within `width`, the
+ * column the collection it is in wraps at. One the file's lines no longer hold, such as a plain one a
  * fix added a comma or a bracket to, which would end there and so has to be double-quoted, is
  * wrapped afresh too, at the column the file's longest line of it ends at and with its lines
- * where the file started them. Undefined for any other entry, and for a scalar that would not
- * read back wrapped afresh, which goes on one line.
+ * where the file started them. A string the file kept on one line goes on one line while a line
+ * of its own holds it, and once a fix lengthened it past that, which `outgrown` says, it is
+ * wrapped afresh within `width` as well, plain where it can be, since the file gives no column of
+ * its own to wrap it at. Undefined for any other entry, and for a scalar that would not read back
+ * wrapped afresh, which goes on one line.
  */
 function wrappedWithin(
   value: unknown,
@@ -657,6 +663,7 @@ function wrappedWithin(
   start: number,
   frame: number,
   width: number,
+  outgrown: boolean,
   layout: Layout,
 ): { first: string; write: (pen: Pen, held: number) => void } | undefined {
   const record = layout.flows.get(pointer);
@@ -667,45 +674,68 @@ function wrappedWithin(
       write: (pen, held) => wrapOnto(pen, value, pointer, wrap, padded, frame, held, layout),
     };
   }
+  if (typeof value !== "string") return undefined;
   const fold = layout.folds.get(pointer);
-  if (typeof value !== "string" || fold === undefined || fold.style === ">" || fold.indent === undefined) return undefined;
-  const { style, indent } = fold;
-  const refill = fold.lines.length === 0;
-  const columnOf = (held: number): number => (refill ? held + INDENT : frame + indent);
-  const linesAt = (at: number, column: number): string[] | undefined => {
-    if (refill) return refilledLines(value, style, at, column, width);
-    const end = fold.width === undefined ? undefined : frame + fold.width;
+  if (fold === undefined) return outgrown ? refilledWithin(value, "plain", start, width) : undefined;
+  if (fold.style === ">" || fold.indent === undefined) return undefined;
+  if (fold.lines.length === 0) return refilledWithin(value, fold.style, start, width);
+  const { style } = fold;
+  const column = frame + fold.indent;
+  const end = fold.width === undefined ? undefined : frame + fold.width;
+  const linesAt = (at: number): string[] | undefined => {
     const lines = style === "plain" ? plainLines(value, fold.lines, at, column, end) : quotedLines(value, fold.lines, style, at, column, end);
     // A plain scalar a fix added a comma or a bracket to would end there inside the collection,
     // so it is wrapped afresh, double-quoted, as is any string the file's lines no longer hold.
     const kept = style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
     return kept ?? refilledLines(value, style, at, column, end ?? width);
   };
-  // What goes on the line the scalar starts on does not depend on where the lines below it start.
-  const first = linesAt(start, frame + indent)?.[0];
+  const first = linesAt(start)?.[0];
+  if (first === undefined) return undefined;
+  return { first, write: (pen) => writeLines(pen, linesAt(pen.line.length) ?? [flowScalar(value, false)], column) };
+}
+
+/**
+ * How to write a string inside a collection wrapped over lines that `refilledLines` wraps afresh
+ * within `width`, from column `start`, onto the pen: its lines below the first go two columns past
+ * those of the collection it is in, as PyYAML indents a scalar it wraps. Undefined where those
+ * lines would not read back, as the string then goes on one line.
+ */
+function refilledWithin(
+  value: string,
+  style: "plain" | '"' | "'",
+  start: number,
+  width: number,
+): { first: string; write: (pen: Pen, held: number) => void } | undefined {
+  // What goes on the line the string starts on does not depend on where the lines below it start.
+  const first = refilledLines(value, style, start, start, width)?.[0];
   if (first === undefined) return undefined;
   return {
     first,
     write: (pen, held) => {
-      const column = columnOf(held);
-      const [opening = "", ...rest] = linesAt(pen.line.length, column) ?? [flowScalar(value, false)];
-      pen.line += opening;
-      for (const line of rest) {
-        pen.done.push(pen.line);
-        pen.line = line === "" ? "" : `${" ".repeat(column)}${line}`;
-      }
+      const column = held + INDENT;
+      writeLines(pen, refilledLines(value, style, pen.line.length, column, width) ?? [flowScalar(value, false)], column);
     },
   };
 }
 
+/** Writes the lines of a scalar onto the pen: the first onto the end of its line, and the rest at `column`. */
+function writeLines(pen: Pen, [opening = "", ...rest]: readonly string[], column: number): void {
+  pen.line += opening;
+  for (const line of rest) {
+    pen.done.push(pen.line);
+    pen.line = line === "" ? "" : `${" ".repeat(column)}${line}`;
+  }
+}
+
 /**
- * A string the file wrapped over lines inside a flow collection, spelled as the file spelled it —
+ * A string inside a flow collection the file wrapped over lines, spelled as the file spelled it —
  * plain, or between double or single quotes — and wrapped afresh: its words fill the line it
  * starts on at column `start`, and each line below, at column `indent`, before the next starts,
  * up to the word that would carry the line past column `width`. That is what a string becomes
  * whose lines the file's no longer describe, as for one a fix moved deeper inside the
- * collection, where the lines the file wrapped it on would no longer fit, or that those lines no
- * longer hold, as for a plain one a fix added a comma to. A line is broken only at a single space
+ * collection, where the lines the file wrapped it on would no longer fit, that those lines no
+ * longer hold, as for a plain one a fix added a comma to, or that the file kept on one line and a
+ * fix lengthened past a line of its own. A line is broken only at a single space
  * between two words, which is the space the break reads back as. A plain string that now has to
  * be quoted is double-quoted, and a single-quoted one that cannot be, such as one holding a line
  * break, as well. Undefined where those lines would not read back as the string.

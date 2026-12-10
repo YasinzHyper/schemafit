@@ -1077,6 +1077,81 @@ required: [status, assignee_email, customer_reference, escalation_reason,
 `);
   });
 
+  it("wraps a string the file kept on one line inside a flow collection it wrapped at its words, once a fix lengthens it past a line of its own", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    const { layout } = readYaml(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      format: uri, description: The address of the page to keep.}}, required: [title,
+    url], additionalProperties: false}
+`);
+    const value = {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The title of the page as the user would read it in a list of saved links." },
+        url: { type: "string", description: "The address of the page to keep. Must be an absolute URI, such as https://example.com/a." },
+      },
+      required: ["title", "url"],
+      additionalProperties: false,
+    };
+    // On one line, the description carried its line to 112 columns. The file gives no column of its
+    // own for it, so its words fill each line up to column 85, where the collection's longest line
+    // ends, and go on two columns further in than the lines of the collection it is in.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      description: "The address of the page to keep. Must be an absolute URI, such as
+        https://example.com/a."}}, required: [title,
+    url], additionalProperties: false}
+`);
+  });
+
+  it("wraps a string a fix adds inside a flow collection the file wrapped at its words, within the collection's longest line", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False, width=40) writes.
+    const { layout } = readYaml(`{type: object, properties: {email: {type: string,
+      format: email}, website: {type: string,
+      format: uri}}, required: [email, website],
+  additionalProperties: false}
+`);
+    const value = {
+      type: "object",
+      properties: {
+        email: { type: "string", format: "email" },
+        website: { type: "string", description: "Must be an absolute URI, such as https://example.com/a." },
+      },
+      required: ["email", "website"],
+      additionalProperties: false,
+    };
+    // Within column 48, where PyYAML breaks it too, rather than on one line of 78.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {email: {type: string,
+      format: email}, website: {type: string,
+      description: "Must be an absolute URI,
+        such as https://example.com/a."}},
+  required: [email, website],
+  additionalProperties: false}
+`);
+  });
+
+  it("keeps a string a fix lengthened inside a flow collection the file wrapped on one line while a line of its own holds it", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    const { layout } = readYaml(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, code: {type: string,
+      maxLength: 8, description: The code.}}, required: [title, code], additionalProperties: false}
+`);
+    const value = {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The title of the page as the user would read it in a list of saved links." },
+        code: { type: "string", description: "The code. Must be at most 8 characters long." },
+      },
+      required: ["title", "code"],
+      additionalProperties: false,
+    };
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, code: {type: string,
+      description: The code. Must be at most 8 characters long.}}, required: [title, code],
+  additionalProperties: false}
+`);
+  });
+
   it("writes a value as it would any other where the sequence the file held there is gone", () => {
     const { layout } = readYaml("type:\n  - string\n  - 'null'\n");
     expect(stringifyYaml({ type: "string" }, [], [], layout)).toBe("type: string\n");

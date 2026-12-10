@@ -1322,6 +1322,31 @@ parameters: {type: object, properties: {result: {type: array,
     expect((await cli(["-p", "openai", file])).code).toBe(0);
   });
 
+  it("--fix --write wraps a description the file kept on one line at its words, once a dropped format carries it past the file's longest line", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "bookmark.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    const text = `{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      format: uri, description: The address of the page to keep.}}, required: [title,
+    url], additionalProperties: false}
+`;
+    await writeFile(file, text);
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    // On one line, the description carried its line to 112 columns, past the file's 85.
+    const written = await readFile(file, "utf8");
+    expect(written).toBe(`{type: object, properties: {title: {type: string, description: The title of the page
+        as the user would read it in a list of saved links.}, url: {type: string,
+      description: "The address of the page to keep. Must be an absolute URI, such as
+        https://example.com/a."}}, required: [title,
+    url], additionalProperties: false}
+`);
+    const longest = (lines: string): number => Math.max(...lines.split("\n").map((line) => line.length));
+    expect(longest(written)).toBe(longest(text));
+    expect((await cli(["-p", "openai", file])).code).toBe(0);
+  });
+
   it("--fix --write keeps the brackets of a root openai/root-object wraps on lines of their own where the file put them there", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "labels.yaml");
