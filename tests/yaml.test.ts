@@ -813,7 +813,7 @@ last: 1
       false,
     ],
   ])("reads the indentation of a sequence under a key %s", (_, text, indentSequences, sequences, blockLists) => {
-    expect(readYaml(text).layout).toEqual({ indentSequences, sequences, blockLists, folds: [], flows: [] });
+    expect(readYaml(text).layout).toEqual({ indentSequences, sequences, blockLists, folds: [], flows: [], quotes: [] });
   });
 
   it.each([
@@ -827,7 +827,7 @@ last: 1
       [{ pointer: "/required", kind: "sequence", padded: false, width: 16 }],
     ],
   ])("takes a file with %s for one that indents its sequences", (_, text, sequences, blockLists, flows) => {
-    expect(readYaml(text).layout).toEqual({ indentSequences: true, sequences, blockLists, folds: [], flows });
+    expect(readYaml(text).layout).toEqual({ indentSequences: true, sequences, blockLists, folds: [], flows, quotes: [] });
   });
 
   it.each([
@@ -1035,6 +1035,33 @@ type: [string,
     expect(plain.layout.folds).toEqual([
       { pointer: "/description", style: "plain", lines: ["a", "much longer line than the first one"], indent: 2, width: 37 },
     ]);
+  });
+
+  it("records every key and string a file quotes, with the quote, in block style and in flow style", () => {
+    // Keys and strings after a key and after a dash, one with a comment after it, one spread over
+    // lines, and the keys and strings of flow collections.
+    const { layout } = readYaml(`'on':
+  $ref: '#/$defs/flag' # the flag
+  description: "Say \\"yes\\" or no."
+items:
+- 'no': [a, 'b: c']
+  "x": {'y': "z"}
+title: 'A title
+  over two lines'
+`);
+    expect(layout.quotes).toEqual([
+      { pointer: "/on", key: true, style: "'" },
+      { pointer: "/on/$ref", key: false, style: "'" },
+      { pointer: "/on/description", key: false, style: '"' },
+      { pointer: "/items/0/no", key: true, style: "'" },
+      { pointer: "/items/0/no/1", key: false, style: "'" },
+      { pointer: "/items/0/x", key: true, style: '"' },
+      { pointer: "/items/0/x/y", key: true, style: "'" },
+      { pointer: "/items/0/x/y", key: false, style: '"' },
+      { pointer: "/title", key: false, style: "'" },
+    ]);
+    // A document that is one quoted string.
+    expect(readYaml("'#/$defs/flag'\n").layout.quotes).toEqual([{ pointer: "", key: false, style: "'" }]);
   });
 
   it.each([

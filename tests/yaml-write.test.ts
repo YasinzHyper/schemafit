@@ -344,6 +344,7 @@ tags: []
       blockLists: false,
       folds: [],
       flows: [{ pointer: "/anyOf/1/required", kind: "sequence", padded: false, width: 15 }],
+      quotes: [],
     });
     expect(stringifyYaml(value, comments)).toBe(stringifyYaml(value, comments, [], { indentSequences: true }));
   });
@@ -849,7 +850,7 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     // indents them: `addr` is in `$defs`, which is in the root, so its next line starts at 6.
     expect(stringifyYaml(value, [], [], layout)).toBe(`{$defs: {addr: {properties: {category: {type: [string, "null"]}}, type: object,
       required: [category], additionalProperties: false}}, properties: {
-    address: {$ref: "#/$defs/addr"}, name: {type: string}}, required: [name, address],
+    address: {$ref: '#/$defs/addr'}, name: {type: string}}, required: [name, address],
   type: object, additionalProperties: false}
 `);
   });
@@ -878,7 +879,7 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     // to column 117. It starts the next line, at the column the file started `name` at.
     expect(stringifyYaml(value, [], [], layout)).toBe(`{$defs: {addr: {properties: {category: {type: string}, street: {type: string}}, required: [
         street, category], type: object, additionalProperties: false}}, properties: {
-    address: {$ref: "#/$defs/addr"},
+    address: {$ref: '#/$defs/addr'},
     name: {type: string}}, required: [name, address], type: object,
   additionalProperties: false}
 `);
@@ -1007,12 +1008,65 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     // the description, and `yaml.safe_load` fails on `{..., description: Is it urgent?}`.
     const { value, layout } = readYaml("type: object\nproperties:\n  urgent: {type: boolean, description: 'Is it urgent?'}\n");
     expect(stringifyYaml({ ...(value as object), additionalProperties: false }, [], [], layout)).toBe(
-      'type: object\nproperties:\n  urgent: {type: boolean, description: "Is it urgent?"}\nadditionalProperties: false\n',
+      "type: object\nproperties:\n  urgent: {type: boolean, description: 'Is it urgent?'}\nadditionalProperties: false\n",
     );
     // A key holding one, and a '?' in block context, which ends nothing there.
     expect(stringifyYaml({ items: { "why?": "yes or no?" }, description: "Is it urgent?" }, [], [], readYaml("items: {a: b}\n").layout)).toBe(
       'items: {"why?": "yes or no?"}\ndescription: Is it urgent?\n',
     );
+  });
+
+  it("single-quotes a key or string the file single-quoted, where a plain scalar would not read as it", () => {
+    // What yaml.safe_dump(schema, sort_keys=False) writes, which used to come back with every one
+    // of those quotes doubled, so a rewrite changed the lines no fix touched.
+    const text = `type: object
+properties:
+  'on':
+    type: boolean
+  home:
+    $ref: '#/$defs/addr'
+  since:
+    type: string
+    description: '2026-01-01'
+  name:
+    type: string
+    description: 'Customer''s name: as on the card.'
+required:
+- 'on'
+- home
+`;
+    const { value, layout } = readYaml(text);
+    expect(stringifyYaml({ ...(value as object), additionalProperties: false }, [], [], layout)).toBe(`${text}additionalProperties: false\n`);
+    // And the keys and strings of flow collections.
+    const flow = "properties: {'on': {type: boolean}, home: {$ref: '#/$defs/addr'}}\nrequired: ['on', home]\n";
+    expect(stringifyYaml({ ...(parseYaml(flow) as object), additionalProperties: false }, [], [], readYaml(flow).layout)).toBe(
+      `${flow}additionalProperties: false\n`,
+    );
+  });
+
+  it("quotes a string the file single-quoted as it would any other where single quotes cannot hold it or it no longer needs them", () => {
+    const { layout } = readYaml("description: 'a: b'\ntitle: 'yes'\nnote: \"c: d\"\n");
+    // A single-quoted scalar has no escapes for a tab, a string a plain scalar reads as is
+    // written plain, and one the file double-quoted stays double-quoted.
+    expect(stringifyYaml({ description: "a: b\tc", title: "yes please", note: "c: d" }, [], [], layout)).toBe(
+      'description: "a: b\\tc"\ntitle: yes please\nnote: "c: d"\n',
+    );
+  });
+
+  it("wraps a string the file single-quoted on one line inside a wrapped flow collection afresh in single quotes", () => {
+    const { layout } = readYaml(`{type: object, properties: {link: {type: string, format: uri,
+      description: 'Link: the page to keep.'}}, required: [link]}
+`);
+    // What the fix for openai/unsupported-format makes of it: no format, and a longer description.
+    const value = {
+      type: "object",
+      properties: { link: { type: "string", description: "Link: the page to keep. Must be an absolute URI, such as https://example.com/a." } },
+      required: ["link"],
+    };
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {link: {type: string,
+      description: 'Link: the page to keep. Must be an absolute
+        URI, such as https://example.com/a.'}}, required: [link]}
+`);
   });
 
   it("wraps a plain scalar holding a '?' that a file wrapped inside a flow collection afresh, double-quoted", () => {
