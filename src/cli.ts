@@ -507,13 +507,14 @@ async function planFix(file: string, request: FixRequest, io: CliIo): Promise<Pl
   const openApiFixes = request.openapi ? fixOpenApiDocument(label, document, { providers, pruneUnusedDefs }) : undefined;
 
   const reports: FixReport[] = [];
-  // Each comment, empty line, folded string, block sequence, and flow collection follows its
-  // entry through the fixes that move one, a rename or a wrapped root.
+  // Each comment, empty line, folded string, block sequence, flow collection, and quoted key or
+  // string follows its entry through the fixes that move one, a rename or a wrapped root.
   let moved = comments;
   let movedBlanks = blanks;
   let movedFolds = layout?.folds ?? [];
   let movedSequences = layout?.sequences ?? [];
   let movedFlows = layout?.flows ?? [];
+  let movedQuotes = layout?.quotes ?? [];
   let rewritten: unknown = document;
   for (const [index, found] of checked.entries()) {
     let result: FixResult;
@@ -537,6 +538,7 @@ async function planFix(file: string, request: FixRequest, io: CliIo): Promise<Pl
       movedFolds = movedFolds.map((folded) => follow(folded, move));
       movedSequences = movedSequences.map((sequence) => follow(sequence, move));
       movedFlows = movedFlows.map((flow) => follow(flow, move));
+      movedQuotes = movedQuotes.map((quote) => follow(quote, move));
     }
     reports.push({ ...sourceOf(destination, found, request.openapi || schemas.length > 1), ...result });
   }
@@ -565,7 +567,7 @@ async function planFix(file: string, request: FixRequest, io: CliIo): Promise<Pl
   const unwritten = write && !changed;
   // An empty line on an entry the rewrite removes says nothing, so it goes without a word.
   const keptBlanks = movedBlanks.filter((blank) => keepsEntry(blank, rewritten));
-  const output = unwritten ? "" : yaml ? stringifyYaml(rewritten, kept, keptBlanks, { ...layout, folds: movedFolds, sequences: movedSequences, flows: movedFlows }) : `${JSON.stringify(rewritten, null, 2)}\n`;
+  const output = unwritten ? "" : yaml ? stringifyYaml(rewritten, kept, keptBlanks, { ...layout, folds: movedFolds, sequences: movedSequences, flows: movedFlows, quotes: movedQuotes }) : `${JSON.stringify(rewritten, null, 2)}\n`;
   return { file, output, reports, notes };
 }
 

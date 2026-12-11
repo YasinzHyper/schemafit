@@ -77,6 +77,8 @@ interface State {
   keyBelow?: { at: string; column: number };
   /** The folded block scalars read so far, with the lines each one was written on. */
   folds: YamlFold[];
+  /** The keys and strings read so far that the file wrote between quotes, with the quote. */
+  quotes: YamlQuote[];
   /**
    * The pointers of the collections in `flows` wrapped over lines and of the scalars in `folds`
    * spread over lines inside a flow collection, which a rewrite writes on those lines again.
@@ -249,6 +251,23 @@ export interface YamlLayout {
    * joining it onto one line.
    */
   flows: YamlFlow[];
+  /**
+   * Every key and string the document writes between quotes, with the quote it uses, so a
+   * rewrite that has to quote one quotes it the same way: PyYAML single-quotes what a plain
+   * scalar would not read as (`$ref: '#/$defs/addr'`, `'on':`), where a writer of its own would
+   * double-quote it and change every such line of a file nothing else on it changed.
+   */
+  quotes: YamlQuote[];
+}
+
+/** A key or a string a YAML document writes between quotes. */
+export interface YamlQuote {
+  /** The JSON Pointer of the string, or of the entry whose key it is. */
+  pointer: string;
+  /** Whether it is the key of the entry at `pointer` rather than the string there. */
+  key: boolean;
+  /** The quote it is written between. */
+  style: '"' | "'";
 }
 
 /** A sequence a YAML document writes in block style, one item to a line after a dash. */
@@ -395,9 +414,9 @@ export interface YamlFold {
  * them. `comments` names the lines of the comments, `attached` says where each one belongs, and
  * `blanks` where each empty line between two entries does, and `layout` which of its sequences
  * are written in block style and how each is indented, whether every collection is, which it
- * writes in flow style on one line, and how it wrapped its strings. A `#` inside a block scalar
- * or a quoted scalar is a character of the string, not a comment, and an empty line inside a
- * scalar or a flow collection is part of it.
+ * writes in flow style on one line, how it wrapped its strings, and which keys and strings it
+ * quotes and how. A `#` inside a block scalar or a quoted scalar is a character of the string,
+ * not a comment, and an empty line inside a scalar or a flow collection is part of it.
  */
 export function readYaml(text: string): {
   value: unknown;
@@ -417,6 +436,7 @@ export function readYaml(text: string): {
     flow: false,
     flows: [],
     folds: [],
+    quotes: [],
     held: new Set(),
   };
   const value = parseDocument(state);
@@ -441,6 +461,7 @@ export function readYaml(text: string): {
     blockLists: !state.flow && holdsScalarList(value),
     folds: state.folds,
     flows: state.flows,
+    quotes: state.quotes,
   };
   return { value, comments: found.map(({ n }) => n), attached: attach(found, starts, state), blanks, layout };
 }
@@ -683,6 +704,7 @@ function parseMapping(state: State, indent: number): Record<string, unknown> {
     const rest = line.text.slice(end + 1).trim();
     state.index += 1;
     const outer = enter(state, line, key);
+    noteQuote(state, line.text[0], true);
     if (rest === "") state.keyBelow = { at: state.at, column: indent };
     mapping[key] = rest === "" ? parseNodeBelow(state, indent) : parseValueOnLine(state, line, rest, indent);
     state.at = outer;
@@ -699,6 +721,14 @@ function enter(state: State, line: Line, token: string | number): string {
   state.at = joinPointer(outer, token);
   if (!state.entries.has(line.n)) state.entries.set(line.n, state.at);
   return outer;
+}
+
+/**
+ * Records that the string at `at`, or the key of the entry there, is written between quotes,
+ * where `mark`, the first character it is written with, is one.
+ */
+function noteQuote(state: State, mark: string | undefined, key: boolean, at = state.at): void {
+  if (mark === '"' || mark === "'") state.quotes.push({ pointer: at, key, style: mark });
 }
 
 /**
@@ -813,6 +843,7 @@ function parseFlowOnLines(state: State, line: Line, text: string, minIndent: num
  * quote closed before it, so that line is read as it always was.
  */
 function parseQuotedOnLines(state: State, line: Line, text: string, minIndent: number): string {
+  noteQuote(state, text[0], false);
   let value: string;
   if (line.comment) value = parseInline(text, line) as string;
   else {
@@ -1177,7 +1208,9 @@ function readQuotedOver(scanner: Scanner, at: string | undefined): string {
   const { more } = scanner;
   const below = more?.state.index ?? 0;
   const value = readQuoted(scanner, more);
-  if (more === undefined || at === undefined || scanner.line === opened) return value;
+  if (more === undefined || at === undefined) return value;
+  noteQuote(more.state, written[0], false, at);
+  if (scanner.line === opened) return value;
   const between = more.state.lines.slice(below, more.state.index - 1);
   const indents = new Set([...between.filter(({ raw }) => raw.trim() !== "").map(({ indent }) => indent), scanner.line.indent]);
   const indent = [...indents][0]! - baseOf(more.opened);
@@ -1378,11 +1411,14 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     skipSeparation(scanner);
     const from = scanner.line;
     const start = startsLine(scanner) ? { line: from, column: from.indent } : undefined;
+    const mark = scanner.text[scanner.pos];
     const key = parseFlowKey(scanner);
     if (Object.prototype.hasOwnProperty.call(mapping, key)) {
       throw new YamlError(scanner.line.n, `duplicate key ${JSON.stringify(key)}`);
     }
     const pointer = at === undefined ? undefined : joinPointer(at, key);
+    const state = scanner.more?.state;
+    if (state !== undefined && pointer !== undefined) noteQuote(state, mark, true, pointer);
     // Where the value starts, which for one written on the line below its key is not where the entry does.
     skipSeparation(scanner);
     const opens = scanner.line;

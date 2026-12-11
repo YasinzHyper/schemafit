@@ -1159,7 +1159,7 @@ additionalProperties: false
     // `$defs` used to come out on a first line of 132 columns.
     expect(written).toBe(`{$defs: {addr: {properties: {category: {type: [string, "null"]}}, type: object,
       required: [category], additionalProperties: false}}, properties: {
-    address: {$ref: "#/$defs/addr"}, name: {type: string}}, required: [name, address],
+    address: {$ref: '#/$defs/addr'}, name: {type: string}}, required: [name, address],
   type: object, additionalProperties: false}
 `);
     const longest = (lines: string): number => Math.max(...lines.split("\n").map((line) => line.length));
@@ -1181,11 +1181,47 @@ additionalProperties: false
     );
 
     expect((await cli(["--fix", "-p", "anthropic", "--write", file])).code).toBe(0);
-    expect(await readFile(file, "utf8")).toBe(`{type: object, description: "Can the agent close it?", properties: {status: {type: string,
+    expect(await readFile(file, "utf8")).toBe(`{type: object, description: 'Can the agent close it?', properties: {status: {type: string,
       enum: [open, pending, closed]}, assignee: {type: string, description: Who to
         assign it to. Omit to leave it in the queue for triage.}}, required: [status],
   additionalProperties: false}
 `);
+  });
+
+  it("--fix --write keeps the single quotes PyYAML put around a $ref, a key, and a description, through a rename", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    // What yaml.safe_dump(schema, sort_keys=False) writes: single quotes around every string a
+    // plain scalar would not read as, which used to come back double-quoted, so every such line
+    // changed in a rewrite that added two lines and renamed one key.
+    const text = `type: object
+properties:
+  'on':
+    type: boolean
+    description: 'Whether it is on: true or false.'
+  home:
+    oneOf:
+    - $ref: '#/$defs/addr'
+    - type: 'null'
+required:
+- 'on'
+- home
+$defs:
+  addr:
+    type: object
+    properties:
+      street:
+        type: string
+    required:
+    - street
+`;
+    await writeFile(file, text);
+
+    expect((await cli(["--fix", "-p", "anthropic", "--write", file])).code).toBe(0);
+    // The branches of the oneOf renamed to anyOf keep their quotes there.
+    expect(await readFile(file, "utf8")).toBe(
+      `${text.replace("oneOf:", "anyOf:")}    additionalProperties: false\nadditionalProperties: false\n`,
+    );
   });
 
   it("--fix --write keeps a root openai/root-object wraps in flow style where PyYAML wrote the schema as one flow mapping", async () => {
@@ -1208,7 +1244,7 @@ additionalProperties: false
     // file wrapped is wrapped afresh too, in its quotes, two columns further in than `title`.
     const written = await readFile(file, "utf8");
     expect(written).toBe(`{type: object, properties: {result: {type: array,
-      description: "The tickets found in the thread, oldest first.", items: {
+      description: 'The tickets found in the thread, oldest first.', items: {
         type: object, properties: {title: {type: string, description: 'A one-line
               summary of the ticket, written for the queue.'},
           status: {type: string, enum: [open, pending, closed]},
