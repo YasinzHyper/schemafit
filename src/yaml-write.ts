@@ -16,7 +16,7 @@
  * inside it included, as `yaml.safe_dump(schema, default_flow_style=True)` wraps a whole schema,
  * such a scalar the layout gives no lines for wrapped afresh at its words, in its quotes, one
  * those lines no longer hold, such as a plain one a fix added a comma to, wrapped afresh at the
- * column the file wrapped it at, double-quoted where it can no longer be plain, and a string the
+ * column the file wrapped it at, quoted where it can no longer be plain, and a string the
  * file kept on one line inside such a collection, or one a fix adds there, wrapped afresh within
  * the collection's longest line once no line of its own holds it, and in
  * a file that wraps one, a flow collection that outgrows its line wrapped the same way,
@@ -31,8 +31,9 @@
  * takes `yes` and `off` for booleans and `1_000`, `1:30`, and `2026-11-27` for numbers and dates,
  * and in PyYAML, which ends a plain scalar inside a flow collection at a `?` — and quoted where it
  * does not: between single quotes where the file wrote that key or string between them, as PyYAML
- * writes `$ref: '#/$defs/addr'`, and they can hold it, and between double quotes otherwise. A
- * string that starts with a digit, a `+`, a `.`, a `~`, a `<`, an `=`, or
+ * writes `$ref: '#/$defs/addr'`, or wrote it plain or did not hold it and prefers single quotes,
+ * as `readYaml` tells from the file's own quoted ones, and they can hold it, and between double
+ * quotes otherwise. A string that starts with a digit, a `+`, a `.`, a `~`, a `<`, an `=`, or
  * a `-` that no space follows is one of them, and so is one that starts with a `?` or a `:` that
  * no space follows, outside a flow collection: `1 is a question`, `-1 means no limit`, and
  * `~/.config is read first` read back as themselves, and only a whole string that reads as a
@@ -165,6 +166,8 @@ interface Layout {
   quotes: Map<string, Quote>;
   /** The quote the file wrote each key between, by the pointer of its entry. */
   keyQuotes: Map<string, Quote>;
+  /** The quote a key or string the file did not quote goes between where it has to be quoted. */
+  preferredQuote: Quote;
 }
 
 type Quote = YamlQuote["style"];
@@ -219,6 +222,7 @@ export function stringifyYaml(
       : undefined,
     quotes: new Map((layout.quotes ?? []).filter(({ key }) => !key).map(({ pointer, style }) => [pointer, style])),
     keyQuotes: new Map((layout.quotes ?? []).filter(({ key }) => key).map(({ pointer, style }) => [pointer, style])),
+    preferredQuote: layout.preferredQuote ?? '"',
   };
   const end: string[] = [];
   for (const comment of comments) {
@@ -281,11 +285,11 @@ function block(value: unknown, indent: number, pointer: string, layout: Layout):
     return concat(
       Object.entries(value).map(([key, item]) => {
         const at = joinPointer(pointer, key);
-        return commented(entry(`${pad}${scalar(key, true, layout.keyQuotes.get(at))}:`, item, indent, false, at, layout), pad, at, layout);
+        return commented(entry(`${pad}${scalar(key, true, quoteAt(at, layout, true))}:`, item, indent, false, at, layout), pad, at, layout);
       }),
     );
   }
-  return { lines: [`${pad}${inline(value, layout.quotes.get(pointer))}`], trail: 0 };
+  return { lines: [`${pad}${inline(value, quoteAt(pointer, layout))}`], trail: 0 };
 }
 
 /** The entries of a collection one after the other, whose first line is the first entry's. */
@@ -380,7 +384,7 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
       };
     }
   }
-  return { lines: [`${prefix} ${inline(value, layout.quotes.get(pointer))}`], trail: 0 };
+  return { lines: [`${prefix} ${inline(value, quoteAt(pointer, layout))}`], trail: 0 };
 }
 
 /** Whether a comment belongs to an entry inside the node at `pointer`. */
@@ -600,7 +604,7 @@ function wrapOnto(
     const comma = last && !wrap.trailing ? "" : ",";
     const where = joinPointer(pointer, key ?? at);
     // A flow mapping's key runs to its first colon, so a key holding one is quoted.
-    const head = key === undefined ? "" : `${flowScalar(key, key.includes(":"), layout.keyQuotes.get(where))}: `;
+    const head = key === undefined ? "" : `${flowScalar(key, key.includes(":"), quoteAt(where, layout, true))}: `;
     const gap = at === 0 ? pad : " ";
     // Where it goes after the line so far, which is where its lines are worked out from.
     const whole = `${head}${flowNode(item, where, layout)}${last ? closing : ""}`;
@@ -660,9 +664,9 @@ function outgrownWithin(
  * `start`, with what it puts on the line it starts on. Their columns are measured from `frame`. A
  * scalar the layout gives no lines for is wrapped afresh by `refilledWithin` within `width`, the
  * column the collection it is in wraps at. One the file's lines no longer hold, such as a plain one a
- * fix added a comma or a bracket to, which would end there and so has to be double-quoted, is
- * wrapped afresh too, at the column the file's longest line of it ends at and with its lines
- * where the file started them. A string the file kept on one line goes on one line while a line
+ * fix added a comma or a bracket to, which would end there and so has to be quoted, between the
+ * quote the file prefers, is wrapped afresh too, at the column the file's longest line of it ends
+ * at and with its lines where the file started them. A string the file kept on one line goes on one line while a line
  * of its own holds it, and once a fix lengthened it past that, which `outgrown` says, it is
  * wrapped afresh within `width` as well, plain where it can be, since the file gives no column of
  * its own to wrap it at. Undefined for any other entry, and for a scalar that would not read back
@@ -687,26 +691,25 @@ function wrappedWithin(
   }
   if (typeof value !== "string") return undefined;
   const fold = layout.folds.get(pointer);
-  if (fold === undefined) {
-    // One the file single-quoted because it could not be plain stays between single quotes.
-    const style = layout.quotes.get(pointer) === "'" && flowScalar(value, false) !== value ? "'" : "plain";
-    return outgrown ? refilledWithin(value, style, start, width) : undefined;
-  }
+  // A string that has to be quoted goes between the quote the file wrote it between, or the one
+  // the file prefers where it wrote the string plain.
+  const mark = quoteAt(pointer, layout);
+  if (fold === undefined) return outgrown ? refilledWithin(value, "plain", start, width, mark) : undefined;
   if (fold.style === ">" || fold.indent === undefined) return undefined;
-  if (fold.lines.length === 0) return refilledWithin(value, fold.style, start, width);
+  if (fold.lines.length === 0) return refilledWithin(value, fold.style, start, width, mark);
   const { style } = fold;
   const column = frame + fold.indent;
   const end = fold.width === undefined ? undefined : frame + fold.width;
   const linesAt = (at: number): string[] | undefined => {
     const lines = style === "plain" ? plainLines(value, fold.lines, at, column, end) : quotedLines(value, fold.lines, style, at, column, end);
     // A plain scalar a fix added a comma or a bracket to would end there inside the collection,
-    // so it is wrapped afresh, double-quoted, as is any string the file's lines no longer hold.
+    // so it is wrapped afresh, quoted, as is any string the file's lines no longer hold.
     const kept = style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
-    return kept ?? refilledLines(value, style, at, column, end ?? width);
+    return kept ?? refilledLines(value, style, at, column, end ?? width, mark);
   };
   const first = linesAt(start)?.[0];
   if (first === undefined) return undefined;
-  return { first, write: (pen) => writeLines(pen, linesAt(pen.line.length) ?? [flowScalar(value, false, layout.quotes.get(pointer))], column) };
+  return { first, write: (pen) => writeLines(pen, linesAt(pen.line.length) ?? [flowScalar(value, false, mark)], column) };
 }
 
 /**
@@ -717,18 +720,19 @@ function wrappedWithin(
  */
 function refilledWithin(
   value: string,
-  style: "plain" | '"' | "'",
+  style: "plain" | Quote,
   start: number,
   width: number,
+  mark: Quote,
 ): { first: string; write: (pen: Pen, held: number) => void } | undefined {
   // What goes on the line the string starts on does not depend on where the lines below it start.
-  const first = refilledLines(value, style, start, start, width)?.[0];
+  const first = refilledLines(value, style, start, start, width, mark)?.[0];
   if (first === undefined) return undefined;
   return {
     first,
     write: (pen, held) => {
       const column = held + INDENT;
-      writeLines(pen, refilledLines(value, style, pen.line.length, column, width) ?? [flowScalar(value, false, style === "plain" ? undefined : style)], column);
+      writeLines(pen, refilledLines(value, style, pen.line.length, column, width, mark) ?? [flowScalar(value, false, style === "plain" ? mark : style)], column);
     },
   };
 }
@@ -752,11 +756,11 @@ function writeLines(pen: Pen, [opening = "", ...rest]: readonly string[], column
  * longer hold, as for a plain one a fix added a comma to, or that the file kept on one line and a
  * fix lengthened past a line of its own. A line is broken only at a single space
  * between two words, which is the space the break reads back as. A plain string that now has to
- * be quoted is double-quoted, and a single-quoted one that cannot be, such as one holding a line
- * break, as well. Undefined where those lines would not read back as the string.
+ * be quoted goes between `mark`, and a single-quoted one that cannot be, such as one holding a
+ * line break, is double-quoted. Undefined where those lines would not read back as the string.
  */
-function refilledLines(text: string, style: "plain" | '"' | "'", start: number, indent: number, width: number): string[] | undefined {
-  const spelled = style === "'" && !UNPRINTABLE.test(text) ? `'${text.replaceAll("'", "''")}'` : flowScalar(text, style === '"');
+function refilledLines(text: string, style: "plain" | Quote, start: number, indent: number, width: number, mark: Quote): string[] | undefined {
+  const spelled = style === "plain" ? flowScalar(text, false, mark) : flowScalar(text, true, style);
   const [first = "", ...words] = spelled.split(/(?<=\S) (?=\S)/);
   const lines: string[] = [];
   let line = first;
@@ -814,7 +818,7 @@ function flowEntry(
   layout: Layout,
 ): string[] {
   // A flow mapping's key runs to its first colon, so a key holding one is quoted.
-  const head = `${" ".repeat(column)}${key === undefined ? "" : `${flowScalar(key, key.includes(":"), layout.keyQuotes.get(pointer))}:`}`;
+  const head = `${" ".repeat(column)}${key === undefined ? "" : `${flowScalar(key, key.includes(":"), quoteAt(pointer, layout, true))}:`}`;
   const gap = key === undefined ? "" : " ";
   if (!isCollection(value)) return [`${head}${gap}${flowNode(value, pointer, layout)}${comma}`];
   const record = layout.flows.get(pointer);
@@ -871,11 +875,11 @@ function flowNode(value: unknown, pointer: string, layout: Layout): string {
     // A flow mapping's key runs to its first colon, so a key holding one is quoted.
     const entries = Object.entries(value).map(([key, item]) => {
       const at = joinPointer(pointer, key);
-      return `${flowScalar(key, key.includes(":"), layout.keyQuotes.get(at))}: ${flowNode(item, at, layout)}`;
+      return `${flowScalar(key, key.includes(":"), quoteAt(at, layout, true))}: ${flowNode(item, at, layout)}`;
     });
     return spaced("{", entries, "}");
   }
-  return typeof value === "string" ? flowScalar(value, false, layout.quotes.get(pointer)) : JSON.stringify(value);
+  return typeof value === "string" ? flowScalar(value, false, quoteAt(pointer, layout)) : JSON.stringify(value);
 }
 
 /**
@@ -884,6 +888,15 @@ function flowNode(value: unknown, pointer: string, layout: Layout): string {
  */
 function isPadded(value: unknown, pointer: string, layout: Layout): boolean {
   return layout.flows.get(pointer)?.padded ?? layout.padded[Array.isArray(value) ? "sequence" : "mapping"];
+}
+
+/**
+ * The quote a string at `pointer`, or with `key` the key of the entry there, goes between where it
+ * has to be quoted: the one the file wrote it between, and for one the file did not quote, such as
+ * one a fix adds or made unfit to be plain, the one the file prefers.
+ */
+function quoteAt(pointer: string, layout: Layout, key = false): Quote {
+  return (key ? layout.keyQuotes : layout.quotes).get(pointer) ?? layout.preferredQuote;
 }
 
 /**

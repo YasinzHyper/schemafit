@@ -345,6 +345,7 @@ tags: []
       folds: [],
       flows: [{ pointer: "/anyOf/1/required", kind: "sequence", padded: false, width: 15 }],
       quotes: [],
+      preferredQuote: '"',
     });
     expect(stringifyYaml(value, comments)).toBe(stringifyYaml(value, comments, [], { indentSequences: true }));
   });
@@ -847,8 +848,9 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     };
     // `$defs` came out of --fix -p openai as a first line of 132 columns. Its entries now fill the
     // line and go on two columns further in for each collection they are nested in, as PyYAML
-    // indents them: `addr` is in `$defs`, which is in the root, so its next line starts at 6.
-    expect(stringifyYaml(value, [], [], layout)).toBe(`{$defs: {addr: {properties: {category: {type: [string, "null"]}}, type: object,
+    // indents them: `addr` is in `$defs`, which is in the root, so its next line starts at 6. The
+    // `null` it adds is single-quoted, as the file quotes the `$ref`.
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{$defs: {addr: {properties: {category: {type: [string, 'null']}}, type: object,
       required: [category], additionalProperties: false}}, properties: {
     address: {$ref: '#/$defs/addr'}, name: {type: string}}, required: [name, address],
   type: object, additionalProperties: false}
@@ -1044,6 +1046,67 @@ required:
     );
   });
 
+  it("quotes a key or string the file did not hold as the file quotes its own", () => {
+    // What yaml.safe_dump(schema, sort_keys=False) writes, and what the fix for openai/all-required
+    // makes of it, which is what yaml.safe_dump writes for the fixed schema, line for line: the
+    // `null` added to two types and the `on` added to `required` used to come back double-quoted.
+    const { layout } = readYaml(`type: object
+properties:
+  'on':
+    type: boolean
+  size:
+    type: string
+    enum:
+    - small
+    - large
+required:
+- size
+`);
+    expect(layout.preferredQuote).toBe("'");
+    const value = {
+      type: "object",
+      properties: { on: { type: ["boolean", "null"] }, size: { type: ["string", "null"], enum: ["small", "large", null] } },
+      required: ["size", "on"],
+      additionalProperties: false,
+    };
+    expect(stringifyYaml(value, [], [], layout)).toBe(`type: object
+properties:
+  'on':
+    type:
+    - boolean
+    - 'null'
+  size:
+    type:
+    - string
+    - 'null'
+    enum:
+    - small
+    - large
+    - null
+required:
+- size
+- 'on'
+additionalProperties: false
+`);
+    // In flow style, and a key, as well.
+    expect(stringifyYaml({ type: ["integer", "null"], items: { "x: y": "on" } }, [], [], { preferredQuote: "'" })).toBe(
+      "type: [integer, 'null']\nitems:\n  'x: y': 'on'\n",
+    );
+  });
+
+  it("quotes a string the file did not hold between double quotes where single ones cannot hold it, or the file quotes its own that way", () => {
+    // A single-quoted scalar has no escape for a tab.
+    expect(stringifyYaml({ a: "on\toff" }, [], [], { preferredQuote: "'" })).toBe('a: "on\\toff"\n');
+    // What a JSON document saved as YAML quotes every string with.
+    const { layout } = readYaml('{"type": "object", "properties": {"on": {"type": "boolean"}}}\n');
+    expect(stringifyYaml({ type: "object", properties: { on: { type: ["boolean", "null"] } }, required: ["on"] }, [], [], layout)).toBe(
+      '{type: object, properties: {"on": {type: [boolean, "null"]}}, required: ["on"]}\n',
+    );
+    // A string the file double-quoted stays that way in a file that prefers single quotes.
+    const mixed = readYaml("a: 'x: y'\nb: 'x: z'\nc: \"x: w\"\n").layout;
+    expect(stringifyYaml({ a: "x: y", b: "x: z", c: "x: w", d: "x: v" }, [], [], mixed)).toBe("a: 'x: y'\nb: 'x: z'\nc: \"x: w\"\nd: 'x: v'\n");
+  });
+
   it("quotes a string the file single-quoted as it would any other where single quotes cannot hold it or it no longer needs them", () => {
     const { layout } = readYaml("description: 'a: b'\ntitle: 'yes'\nnote: \"c: d\"\n");
     // A single-quoted scalar has no escapes for a tab, a string a plain scalar reads as is
@@ -1108,15 +1171,16 @@ required:
 `);
   });
 
-  it("double-quotes a plain string it wraps afresh once it holds a comma, and breaks no line at a run of spaces", () => {
+  it("quotes a plain string it wraps afresh once it holds a comma as the file quotes its own, and breaks no line at a run of spaces", () => {
     const { value, layout } = readYaml(assigned);
     const schema = value as { properties: { owner: { description: string } } };
     schema.properties.owner.description = "Who the ticket is assigned to. An email, such as a@b.c,  or a team name that  triage agreed on";
-    // A line break reads back as one space, so a run of them stays inside a line.
+    // Single-quoted, as the file quotes the description of `note`. A line break reads back as one
+    // space, so a run of them stays inside a line.
     expect(stringifyYaml(schema, [], [], refilled(layout))).toBe(`{type: object, properties: {note: {type: string, description: 'Anything the courier
-        should know, such as a gate code.'}, owner: {type: string, description: "Who
+        should know, such as a gate code.'}, owner: {type: string, description: 'Who
         the ticket is assigned to. An email, such as a@b.c,  or a team name
-        that  triage agreed on"}}}
+        that  triage agreed on'}}}
 `);
   });
 
