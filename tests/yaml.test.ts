@@ -813,7 +813,7 @@ last: 1
       false,
     ],
   ])("reads the indentation of a sequence under a key %s", (_, text, indentSequences, sequences, blockLists) => {
-    expect(readYaml(text).layout).toEqual({ indentSequences, sequences, blockLists, folds: [], flows: [], quotes: [] });
+    expect(readYaml(text).layout).toEqual({ indentSequences, sequences, blockLists, folds: [], flows: [], quotes: [], preferredQuote: '"' });
   });
 
   it.each([
@@ -827,7 +827,7 @@ last: 1
       [{ pointer: "/required", kind: "sequence", padded: false, width: 16 }],
     ],
   ])("takes a file with %s for one that indents its sequences", (_, text, sequences, blockLists, flows) => {
-    expect(readYaml(text).layout).toEqual({ indentSequences: true, sequences, blockLists, folds: [], flows, quotes: [] });
+    expect(readYaml(text).layout).toEqual({ indentSequences: true, sequences, blockLists, folds: [], flows, quotes: [], preferredQuote: '"' });
   });
 
   it.each([
@@ -1062,6 +1062,24 @@ title: 'A title
     ]);
     // A document that is one quoted string.
     expect(readYaml("'#/$defs/flag'\n").layout.quotes).toEqual([{ pointer: "", key: false, style: "'" }]);
+  });
+
+  it.each([
+    // yaml.safe_dump single-quotes what it has to quote, and double-quotes what it escapes.
+    ["PyYAML wrote, whose double-quoted strings hold an escape", "'on': true\n$ref: '#/$defs/addr'\nnote: \"Use \\u2014 here\"\nname: \"Caf\\xE9\"\n", "'"],
+    ["a JSON document saved as YAML", '{"type": "object", "required": ["on"]}\n', '"'],
+    // A formatter that prefers double quotes single-quotes a string holding one.
+    ["a file whose single-quoted string holds a double quote", "title: 'Say \"yes\"'\nnote: \"a: b\"\n", '"'],
+    ["a file whose double-quoted string holds a single quote", "title: \"It's: here\"\n$ref: '#/a'\n", "'"],
+    ["a file quoting as many strings each way", "a: 'x: y'\nb: \"x: y\"\n", '"'],
+    ["a file that quotes nothing", "type: string\n", '"'],
+    ["a file whose only quoted strings hold the other quote", "a: 'Say \"yes\"'\nb: 'Say \"no\"'\n", '"'],
+    ["flow keys and strings", "{'a': 1, b: ['x: y']}\n", "'"],
+    ["a double-quoted key with an escape", "\"a\\tb\": 1\n'c': 2\n", "'"],
+    ["a double-quoted string spread over lines with an escape below its first line", "a: 'x: y'\nb: \"one\n  \\ttwo\"\n", "'"],
+    ["the same inside a flow collection", "{a: 'x: y', b: \"one\n    \\ttwo\"}\n", "'"],
+  ])("prefers the quote most of the quoted keys and strings of %s use", (_, text, preferredQuote) => {
+    expect(readYaml(text).layout.preferredQuote).toBe(preferredQuote);
   });
 
   it.each([
