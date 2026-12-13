@@ -279,7 +279,7 @@ function wholeComponent(ref: string | null): boolean {
 /** The fields of a Path Item Object that hold an Operation Object, in the order the specification lists them. */
 const OPERATIONS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
 
-/** A schema an OpenAPI document declares inline under `paths`, before it is bundled. */
+/** A schema an OpenAPI document declares inline, in a request body or a response, before it is bundled. */
 interface InlineSchema {
   schema: JsonSchema;
   keys: string[];
@@ -308,55 +308,133 @@ function contentSchemas(content: unknown, keys: readonly string[], name: string,
   );
 }
 
+/** The schemas a Request Body Object declares, unless a Reference Object stands in its place. */
+function requestBodySchemas(body: unknown, keys: readonly string[], scope: string): InlineSchema[] {
+  if (!isJsonSchema(body) || "$ref" in body) return [];
+  return contentSchemas(body.content, keys, `${scope} request body`, "OpenAPI request body");
+}
+
+/** The schemas a Response Object declares, unless a Reference Object stands in its place. */
+function responseSchemas(response: unknown, keys: readonly string[], scope: string): InlineSchema[] {
+  if (!isJsonSchema(response) || "$ref" in response) return [];
+  return contentSchemas(response.content, keys, `${scope} response`, "OpenAPI response");
+}
+
 /**
- * The schemas one Operation Object declares inline: its request body and its responses. Its
- * parameters are left out. A parameter's schema is never sent to a provider on its own: a tool
- * built from an operation makes its parameters the properties of one object, and how it does so
- * (which `in` they come from, which are required) is the tool's choice, not the document's.
+ * The schemas one Operation Object declares inline: its request body, its responses, and the
+ * operations of each of its `callbacks`, which describe "a set of requests that may be initiated
+ * by the API provider and the expected responses". A callback is named after the operation it
+ * belongs to and its own key, then by the runtime expression that gives its URL. A Reference
+ * Object in place of a callback names one under `components.callbacks`, which is read there.
+ *
+ * Its parameters are left out. A parameter's schema is never sent to a provider on its own: a
+ * tool built from an operation makes its parameters the properties of one object, and how it
+ * does so (which `in` they come from, which are required) is the tool's choice, not the
+ * document's. The schema of a response header is left out for the same reason: a header is
+ * never the body of anything.
  */
 function operationSchemas(operation: JsonSchema, keys: readonly string[], scope: string): InlineSchema[] {
-  const found: InlineSchema[] = [];
-  const body = operation.requestBody;
-  if (isJsonSchema(body) && !("$ref" in body)) {
-    const name = `${scope} request body`;
-    found.push(...contentSchemas(body.content, [...keys, "requestBody"], name, "OpenAPI request body"));
-  }
+  const found = requestBodySchemas(operation.requestBody, [...keys, "requestBody"], scope);
   if (isJsonSchema(operation.responses)) {
     for (const [status, response] of Object.entries(operation.responses)) {
-      if (!isJsonSchema(response) || "$ref" in response) continue;
-      const at = [...keys, "responses", status];
-      found.push(...contentSchemas(response.content, at, `${scope} ${status} response`, "OpenAPI response"));
+      found.push(...responseSchemas(response, [...keys, "responses", status], `${scope} ${status}`));
+    }
+  }
+  if (isJsonSchema(operation.callbacks)) {
+    for (const [name, callback] of Object.entries(operation.callbacks)) {
+      found.push(...callbackSchemas(callback, [...keys, "callbacks", name], `${scope} callback ${name}, `));
     }
   }
   return found;
 }
 
 /**
- * Every schema an OpenAPI document declares inline under `paths`: the `schema` of each media
- * type of an operation's request body and responses, each as it would be sent on its own, with
- * the components it references bundled under `$defs` the way `openApiSchemas` bundles a
- * component's. The name says where the schema is used, such as `POST /pets request body,
- * application/json`. In an OpenAPI 3.0 document, `nullable: true` is read as the `type` array it
- * means, in the schema and in the components bundled into it alike: see `nullAsType`.
- *
- * A schema that is only a `$ref` to a component is left out, since the component is checked
- * under its own name, and so is a Reference Object in place of a request body or response, which
- * names a declaration under `components` rather than making one. Parameters are left out too.
+ * The schemas the operations of one Path Item Object declare inline, each operation named by its
+ * method and `where`, after `prefix`: `POST /pets` for a path, `POST webhook newPet` for a webhook.
+ * Only the fields that hold an operation are read; a path item that is only a `$ref` declares
+ * nothing of its own.
  */
-export function openApiInlineSchemas(document: unknown): OpenApiSchema[] {
-  if (!isJsonSchema(document) || !isJsonSchema(document.paths)) return [];
-  const components = readComponents(document) ?? {};
-  const spelling = spellsNullAsKeyword(document);
+function pathItemSchemas(item: unknown, keys: readonly string[], where: string, prefix = ""): InlineSchema[] {
+  if (!isJsonSchema(item)) return [];
+  return OPERATIONS.flatMap((method) => {
+    const operation = item[method];
+    if (!isJsonSchema(operation)) return [];
+    return operationSchemas(operation, [...keys, method], `${prefix}${method.toUpperCase()} ${where}`);
+  });
+}
+
+/**
+ * The schemas a Callback Object declares inline: the operations of the Path Item Object under
+ * each of its runtime expressions. A Reference Object in its place declares nothing.
+ */
+function callbackSchemas(callback: unknown, keys: readonly string[], prefix: string): InlineSchema[] {
+  if (!isJsonSchema(callback) || "$ref" in callback) return [];
+  return Object.entries(callback).flatMap(([expression, item]) =>
+    expression.startsWith("x-") ? [] : pathItemSchemas(item, [...keys, expression], expression, prefix),
+  );
+}
+
+/** The entries of the map `document.components[field]`, or none when the document declares no such map. */
+function componentsOf(document: JsonSchema, field: string): [string, unknown][] {
+  const components = document.components;
+  if (!isJsonSchema(components) || !isJsonSchema(components[field])) return [];
+  return Object.entries(components[field]);
+}
+
+/**
+ * Every request body and response an OpenAPI document declares inline, in the order the
+ * document's fields are listed: the operations under `paths`, the `webhooks` of OpenAPI 3.1, and
+ * the `requestBodies`, `responses`, `callbacks`, and `pathItems` kept under `components`, which a
+ * Reference Object elsewhere in the document points at.
+ */
+function inlineSchemas(document: JsonSchema): InlineSchema[] {
   const found: InlineSchema[] = [];
-  for (const [path, item] of Object.entries(document.paths)) {
-    if (!isJsonSchema(item)) continue;
-    for (const method of OPERATIONS) {
-      const operation = item[method];
-      if (isJsonSchema(operation)) {
-        found.push(...operationSchemas(operation, ["paths", path, method], `${method.toUpperCase()} ${path}`));
-      }
+  if (isJsonSchema(document.paths)) {
+    for (const [path, item] of Object.entries(document.paths)) {
+      found.push(...pathItemSchemas(item, ["paths", path], path));
     }
   }
+  if (isJsonSchema(document.webhooks)) {
+    for (const [name, item] of Object.entries(document.webhooks)) {
+      found.push(...pathItemSchemas(item, ["webhooks", name], `webhook ${name}`));
+    }
+  }
+  for (const [name, body] of componentsOf(document, "requestBodies")) {
+    found.push(...requestBodySchemas(body, ["components", "requestBodies", name], name));
+  }
+  for (const [name, response] of componentsOf(document, "responses")) {
+    found.push(...responseSchemas(response, ["components", "responses", name], name));
+  }
+  for (const [name, callback] of componentsOf(document, "callbacks")) {
+    found.push(...callbackSchemas(callback, ["components", "callbacks", name], `callback ${name}, `));
+  }
+  for (const [name, item] of componentsOf(document, "pathItems")) {
+    found.push(...pathItemSchemas(item, ["components", "pathItems", name], `path item ${name}`));
+  }
+  return found;
+}
+
+/**
+ * Every schema an OpenAPI document declares inline, in a request body or a response: the `schema`
+ * of each media type of the request body and responses of an operation under `paths`, of an
+ * operation of one of its `callbacks`, and of an operation of a `webhooks` entry, and of each
+ * request body, response, callback, and path item kept under `components`. Each is returned as it
+ * would be sent on its own, with the components it references bundled under `$defs` the way
+ * `openApiSchemas` bundles a component's. The name says where the schema is used, such as `POST
+ * /pets request body, application/json`. In an OpenAPI 3.0 document, `nullable: true` is read as
+ * the `type` array it means, in the schema and in the components bundled into it alike: see
+ * `nullAsType`.
+ *
+ * A schema that is only a `$ref` to a component is left out, since the component is checked
+ * under its own name, and so is a Reference Object in place of a request body, response, or
+ * callback, which names a declaration under `components` rather than making one. The schemas of
+ * parameters and headers are left out too: see `operationSchemas`.
+ */
+export function openApiInlineSchemas(document: unknown): OpenApiSchema[] {
+  if (!isJsonSchema(document)) return [];
+  const components = readComponents(document) ?? {};
+  const spelling = spellsNullAsKeyword(document);
+  const found = inlineSchemas(document);
   return found
     .filter(({ schema }) => !wholeComponent(refOnly(schema)))
     .map(({ schema: declared, keys, name, wrapper }) => {
@@ -401,7 +479,7 @@ export function withoutCopiedFindings(
   const own = new Map<string, Set<string>>();
   components.forEach((component, index) => {
     const result = results[index];
-    // Only a component is copied into other schemas; a schema declared inline under `paths` is not.
+    // Only a schema component is copied into other schemas; one declared inline in a request body or response is not.
     if (component.name !== undefined && result !== undefined && component.pointer === componentPointer(component.name)) {
       own.set(component.name, new Set(result.findings.map((item) => `${item.ruleId} ${item.path}`)));
     }
@@ -421,7 +499,7 @@ export function withoutCopiedFindings(
  * The fixes that rewrite what a schema of the document is rather than how it is spelled, held
  * back under `fixOpenApi`. Wrapping a non-object root in `{ "result": ... }` is right for a schema
  * sent on its own, but a component is also what every `#/components/schemas/<name>` reference to
- * it means, and a schema declared under `paths` is the body a request or response carries, so the
+ * it means, and a schema declared inline is the body a request or response carries, so the
  * wrapped one would change the API the document describes. Wrap such a schema where it is sent
  * instead.
  */
@@ -448,8 +526,8 @@ function unbundle(schema: JsonSchema, copiedAs: Readonly<Record<string, string>>
 }
 
 /**
- * One schema of an OpenAPI document after `fixOpenApi`, a component or one declared inline under
- * `paths`, the schema back in its own shape.
+ * One schema of an OpenAPI document after `fixOpenApi`, a component or one declared inline in a
+ * request body or response, the schema back in its own shape.
  */
 export type FixedComponent = Omit<OpenApiSchema, "schema"> & FixResult;
 
@@ -482,8 +560,8 @@ function fixDeclared(found: OpenApiSchema, own: unknown, options: FixOptions, sp
 
 /**
  * Applies every available fix to each schema under `components.schemas`, and to each schema
- * declared inline under `paths` that `openApiInlineSchemas` reads, and puts it back where it came
- * from, so a fix lands once, in the schema it belongs to.
+ * declared inline in a request body or response that `openApiInlineSchemas` reads, and puts it
+ * back where it came from, so a fix lands once, in the schema it belongs to.
  *
  * Each schema is fixed as the bundle `openApiSchemas` or `openApiInlineSchemas` lints, so a fix
  * sees the components it references, and an `allOf` of one can be merged. The copies the bundle
@@ -498,8 +576,8 @@ function fixDeclared(found: OpenApiSchema, own: unknown, options: FixOptions, sp
  *
  * The fix for `openai/root-object` is held back: see `HELD_IN_DOCUMENT`. Returns the rewritten
  * document, which is the input left untouched when it declares no schema to fix, one result per
- * component, and one per schema declared under `paths`. Throws a TypeError for a component that
- * is not a JSON object, or for a schema whose `$defs` cannot take the components it references.
+ * component, and one per schema declared inline in `inline`. Throws a TypeError for a component
+ * that is not a JSON object, or for a schema whose `$defs` cannot take the components it references.
  */
 export function fixOpenApi(
   document: unknown,

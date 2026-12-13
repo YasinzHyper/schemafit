@@ -258,6 +258,115 @@ describe("openApiInlineSchemas", () => {
     const [, inline] = withoutCopiedFindings(schemas, results, (findings) => summarize(findings, ["anthropic"]));
     expect(inline?.findings.map((item) => item.ruleId)).toEqual(["anthropic/no-string-length"]);
   });
+  it("finds the request bodies and responses of an operation's callbacks, named after the operation and the callback", () => {
+    const event = strictObject({ kind: { type: "string" } });
+    const document = withPaths({
+      "/subscriptions": {
+        post: {
+          requestBody: json(strictObject({ url: { type: "string" } })),
+          responses: { "201": { description: "Subscribed" } },
+          callbacks: {
+            onEvent: {
+              "{$request.body#/url}": {
+                post: { requestBody: json(event), responses: { "200": json(strictObject({ ok: { type: "boolean" } })) } },
+              },
+              "x-internal": { post: { requestBody: json(event) } },
+            },
+            onCancel: { $ref: "#/components/callbacks/Cancelled" },
+          },
+        },
+      },
+    });
+    expect(openApiInlineSchemas(document).map(({ name, pointer, wrapper }) => [name, pointer, wrapper])).toEqual([
+      [
+        "POST /subscriptions request body, application/json",
+        "/paths/~1subscriptions/post/requestBody/content/application~1json/schema",
+        "OpenAPI request body",
+      ],
+      [
+        "POST /subscriptions callback onEvent, POST {$request.body#/url} request body, application/json",
+        "/paths/~1subscriptions/post/callbacks/onEvent/{$request.body#~1url}/post/requestBody/content/application~1json/schema",
+        "OpenAPI request body",
+      ],
+      [
+        "POST /subscriptions callback onEvent, POST {$request.body#/url} 200 response, application/json",
+        "/paths/~1subscriptions/post/callbacks/onEvent/{$request.body#~1url}/post/responses/200/content/application~1json/schema",
+        "OpenAPI response",
+      ],
+    ]);
+  });
+
+  it("finds the callbacks of a callback's own operations", () => {
+    const inner = { "{$request.body#/next}": { put: { requestBody: json(order) } } };
+    const outer = { "{$request.body#/url}": { post: { callbacks: { onRetry: inner } } } };
+    const document = withPaths({ "/jobs": { post: { callbacks: { onDone: outer } } } });
+    expect(openApiInlineSchemas(document).map(({ name }) => name)).toEqual([
+      "POST /jobs callback onDone, POST {$request.body#/url} callback onRetry, PUT {$request.body#/next} request body, application/json",
+    ]);
+  });
+
+  it("finds the operations of the webhooks of an OpenAPI 3.1 document, which may declare no paths", () => {
+    const document = {
+      openapi: "3.1.1",
+      info: { title: "Pets", version: "1" },
+      webhooks: {
+        newPet: { post: { requestBody: json(order), responses: { "200": { description: "Received" } } } },
+        removedPet: { $ref: "#/components/pathItems/Removed" },
+      },
+    };
+    expect(openApiInlineSchemas(document).map(({ name, keys }) => [name, keys])).toEqual([
+      [
+        "POST webhook newPet request body, application/json",
+        ["webhooks", "newPet", "post", "requestBody", "content", "application/json", "schema"],
+      ],
+    ]);
+  });
+
+  it("finds the request bodies, responses, callbacks, and path items kept under components, after the ones that use them", () => {
+    const document = {
+      ...withPaths({
+        "/orders": {
+          post: {
+            requestBody: { $ref: "#/components/requestBodies/Order" },
+            responses: { "404": { $ref: "#/components/responses/NotFound" } },
+          },
+        },
+      }),
+      webhooks: { orderShipped: { post: { requestBody: json(order) } } },
+    } as Record<string, unknown>;
+    document.components = {
+      schemas: {},
+      requestBodies: { Order: json(order), Alias: { $ref: "#/components/requestBodies/Order" } },
+      responses: { NotFound: { description: "Not found", content: { "text/plain": { schema: { type: "string" } } } } },
+      callbacks: { Shipped: { "{$request.body#/url}": { post: { requestBody: json(order) } } } },
+      pathItems: { Orders: { get: { responses: { "200": json(order) } } } },
+    };
+    expect(openApiInlineSchemas(document).map(({ name, pointer }) => [name, pointer])).toEqual([
+      ["POST webhook orderShipped request body, application/json", "/webhooks/orderShipped/post/requestBody/content/application~1json/schema"],
+      ["Order request body, application/json", "/components/requestBodies/Order/content/application~1json/schema"],
+      ["NotFound response, text/plain", "/components/responses/NotFound/content/text~1plain/schema"],
+      [
+        "callback Shipped, POST {$request.body#/url} request body, application/json",
+        "/components/callbacks/Shipped/{$request.body#~1url}/post/requestBody/content/application~1json/schema",
+      ],
+      ["GET path item Orders 200 response, application/json", "/components/pathItems/Orders/get/responses/200/content/application~1json/schema"],
+    ]);
+  });
+
+  it("leaves out the schemas of response headers and of the headers and parameters kept under components", () => {
+    const header = { schema: { type: "integer" } };
+    const document = {
+      ...withPaths({
+        "/pets": { get: { responses: { "200": { description: "OK", headers: { "X-Rate-Limit": header } } } } },
+      }),
+    } as Record<string, unknown>;
+    document.components = {
+      headers: { "X-Rate-Limit": header },
+      parameters: { Limit: { name: "limit", in: "query", schema: { type: "integer" } } },
+      responses: { Limited: { description: "Too many requests", headers: { "Retry-After": header } } },
+    };
+    expect(openApiInlineSchemas(document)).toEqual([]);
+  });
 });
 
 describe("withoutCopiedFindings", () => {
@@ -541,7 +650,7 @@ describe("fixOpenApi", () => {
   });
 });
 
-describe("fixOpenApi, for the schemas declared under paths", () => {
+describe("fixOpenApi, for the schemas declared inline", () => {
   const json = (schema: unknown) => ({ content: { "application/json": { schema } } });
   const at = (document: unknown, path: string, ...keys: string[]): unknown =>
     keys.reduce<unknown>(
@@ -616,6 +725,35 @@ describe("fixOpenApi, for the schemas declared under paths", () => {
     const { document: fixed, inline } = fixOpenApi(document, { providers: ["openai"] });
     expect(at(fixed, "/pets", "get", "responses", "200", "content", "application/json", "schema")).toEqual(list);
     expect(inline[0]?.findings.map((item) => item.ruleId)).toEqual(["openai/root-object"]);
+  });
+
+  it("fixes one in a callback, a webhook, and a component request body, and puts each back where it was declared", () => {
+    const loose = { type: "object", properties: { id: { type: "string" } } };
+    const callbacks = { onEvent: { "{$request.body#/url}": { post: { requestBody: json(loose) } } } };
+    const document = {
+      ...withPaths({ "/subscriptions": { post: { callbacks } } }),
+      webhooks: { newPet: { post: { requestBody: json(loose) } } },
+    } as Record<string, unknown>;
+    document.components = { schemas: {}, requestBodies: { Pet: json(loose) } };
+    const { document: fixed, inline } = fixOpenApi(document, { providers: ["openai"] });
+    const fixes = ["openai/additional-properties-false", "openai/all-required"];
+    expect(inline.map(({ name, applied }) => [name, applied.map((item) => item.ruleId).sort()])).toEqual([
+      ["POST /subscriptions callback onEvent, POST {$request.body#/url} request body, application/json", fixes],
+      ["POST webhook newPet request body, application/json", fixes],
+      ["Pet request body, application/json", fixes],
+    ]);
+    const fixedLoose = strictObject({ id: { type: ["string", "null"] } });
+    const rewritten = fixed as {
+      webhooks: { newPet: { post: unknown } };
+      components: { requestBodies: { Pet: unknown } };
+    };
+    expect(at(fixed, "/subscriptions", "post", "callbacks")).toEqual({
+      onEvent: { "{$request.body#/url}": { post: { requestBody: json(fixedLoose) } } },
+    });
+    expect(rewritten.webhooks.newPet.post).toEqual({ requestBody: json(fixedLoose) });
+    expect(rewritten.components.requestBodies.Pet).toEqual(json(fixedLoose));
+    // The input is left as it was.
+    expect(loose).toEqual({ type: "object", properties: { id: { type: "string" } } });
   });
 
   it("fixes one in a document that declares no schema components", () => {
