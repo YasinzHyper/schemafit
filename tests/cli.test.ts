@@ -2050,6 +2050,45 @@ $defs:
       expect(fixRun.stderr).toContain("GET /pets 200 response, text/plain  (OpenAPI response)");
     });
 
+    it("reads the schemas of webhooks, callbacks, and the request bodies and responses kept under components", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+      const file = join(dir, "openapi.json");
+      const text = { content: { "text/plain": { schema: { type: "string", maxLength: 10 } } } };
+      await writeFile(
+        file,
+        JSON.stringify({
+          openapi: "3.1.1",
+          webhooks: { newPet: { post: { requestBody: text } } },
+          components: {
+            responses: { NotFound: { description: "Not found", ...text } },
+            callbacks: { Done: { "{$request.body#/url}": { post: { requestBody: text } } } },
+          },
+        }),
+      );
+      const lintRun = await cli(["--openapi", "-p", "anthropic", file]);
+      expect(lintRun.code).toBe(1);
+      expect(lintRun.stdout).toContain(
+        `${file}#/webhooks/newPet/post/requestBody/content/text~1plain/schema  ` +
+          "POST webhook newPet request body, text/plain  (OpenAPI request body)",
+      );
+      expect(lintRun.stdout).toContain(
+        `${file}#/components/responses/NotFound/content/text~1plain/schema  NotFound response, text/plain  (OpenAPI response)`,
+      );
+      expect(lintRun.stdout).toContain("callback Done, POST {$request.body#/url} request body, text/plain");
+      expect(lintRun.stdout.match(/anthropic\/no-string-length/g)).toHaveLength(3);
+
+      const fixRun = await cli(["--openapi", "--fix", "-p", "anthropic", file]);
+      expect(fixRun.code).toBe(0);
+      const fixed = JSON.parse(fixRun.stdout) as {
+        webhooks: { newPet: { post: { requestBody: unknown } } };
+        components: { responses: { NotFound: unknown }; callbacks: { Done: Record<string, { post: { requestBody: unknown } }> } };
+      };
+      const described = { content: { "text/plain": { schema: { type: "string", description: "Must be at most 10 characters long." } } } };
+      expect(fixed.webhooks.newPet.post.requestBody).toEqual(described);
+      expect(fixed.components.responses.NotFound).toEqual({ description: "Not found", ...described });
+      expect(fixed.components.callbacks.Done["{$request.body#/url}"]?.post.requestBody).toEqual(described);
+    });
+
     it("rewrites the schemas declared under paths of a YAML document in place, its comments and nullable kept", async () => {
       const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
       const file = join(dir, "openapi.yaml");
@@ -2153,9 +2192,7 @@ $defs:
       await writeFile(file, JSON.stringify({ openapi: "3.0.3", paths: { "/pets": { get: { parameters } } } }));
       const { code, stderr } = await cli(["--openapi", "-p", "openai", file]);
       expect(code).toBe(2);
-      expect(stderr).toContain(
-        "declares no schema under components.schemas or in a request body or response under paths",
-      );
+      expect(stderr).toContain("declares no schema under components.schemas or in a request body or response, ");
     });
 
     it("names the component whose definitions cannot take a copy", async () => {
