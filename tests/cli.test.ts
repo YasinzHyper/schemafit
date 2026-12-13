@@ -1156,8 +1156,9 @@ additionalProperties: false
 
     expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
     const written = await readFile(file, "utf8");
-    // `$defs` used to come out on a first line of 132 columns.
-    expect(written).toBe(`{$defs: {addr: {properties: {category: {type: [string, "null"]}}, type: object,
+    // `$defs` used to come out on a first line of 132 columns. The `null` the fix adds is
+    // single-quoted, as the file quotes the `$ref` and as PyYAML would write it.
+    expect(written).toBe(`{$defs: {addr: {properties: {category: {type: [string, 'null']}}, type: object,
       required: [category], additionalProperties: false}}, properties: {
     address: {$ref: '#/$defs/addr'}, name: {type: string}}, required: [name, address],
   type: object, additionalProperties: false}
@@ -1224,6 +1225,84 @@ $defs:
     );
   });
 
+  it("--fix --write single-quotes the strings a fix adds to a file PyYAML wrote, as PyYAML would", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "switch.yaml");
+    // What yaml.safe_dump(schema, sort_keys=False) writes.
+    await writeFile(
+      file,
+      `type: object
+properties:
+  'on':
+    type: boolean
+  home:
+    $ref: '#/$defs/addr'
+required:
+- home
+$defs:
+  addr:
+    type: object
+    properties:
+      street:
+        type: string
+    required:
+    - street
+    additionalProperties: false
+`,
+    );
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    // What yaml.safe_dump(fixed, sort_keys=False) writes for the fixed schema, line for line: the
+    // `null` and the `on` the fix adds used to come out double-quoted.
+    expect(await readFile(file, "utf8")).toBe(`type: object
+properties:
+  'on':
+    type:
+    - boolean
+    - 'null'
+  home:
+    $ref: '#/$defs/addr'
+required:
+- home
+- 'on'
+$defs:
+  addr:
+    type: object
+    properties:
+      street:
+        type: string
+    required:
+    - street
+    additionalProperties: false
+additionalProperties: false
+`);
+  });
+
+  it("--fix --write wraps a plain description a dropped format adds a comma to in single quotes, where the file single-quotes its strings", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "bookmark.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
+    await writeFile(
+      file,
+      `{type: object, properties: {title: {type: string, description: 'Title: as the user
+        would read it in a list of saved links.'}, url: {type: string, format: uri,
+      description: The address of the page the user wants to keep as it appears in
+        the address bar of the browser.}}, required: [title, url], additionalProperties: false}
+`,
+    );
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    // The sentence the dropped format adds holds a comma, which would end a plain scalar inside a
+    // flow collection, so the description is quoted, as the file quotes the title's.
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {title: {type: string, description: 'Title: as the user
+        would read it in a list of saved links.'}, url: {type: string, description: 'The
+        address of the page the user wants to keep as it appears in the address
+        bar of the browser. Must be an absolute URI, such as
+        https://example.com/a.'}}, required: [title, url], additionalProperties: false}
+`);
+    expect((await cli(["-p", "openai", file])).code).toBe(0);
+  });
+
   it("--fix --write keeps a root openai/root-object wraps in flow style where PyYAML wrote the schema as one flow mapping", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tickets.yaml");
@@ -1241,14 +1320,15 @@ $defs:
     // wrapper and what it holds are wrapped afresh, within the file's longest line, each nested
     // collection's lines two columns further in than those of the one around it, as PyYAML
     // indents them, rather than the whole schema going into block style. The description the
-    // file wrapped is wrapped afresh too, in its quotes, two columns further in than `title`.
+    // file wrapped is wrapped afresh too, in its quotes, two columns further in than `title`, and
+    // the `null` the fix adds is single-quoted, as the file quotes those descriptions.
     const written = await readFile(file, "utf8");
     expect(written).toBe(`{type: object, properties: {result: {type: array,
       description: 'The tickets found in the thread, oldest first.', items: {
         type: object, properties: {title: {type: string, description: 'A one-line
               summary of the ticket, written for the queue.'},
           status: {type: string, enum: [open, pending, closed]},
-          tags: {type: [array, "null"], items: {type: string}, maxItems: 5}},
+          tags: {type: [array, 'null'], items: {type: string}, maxItems: 5}},
         required: [title, status, tags], additionalProperties: false}}},
   required: [result], additionalProperties: false}
 `);

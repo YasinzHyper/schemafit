@@ -79,6 +79,8 @@ interface State {
   folds: YamlFold[];
   /** The keys and strings read so far that the file wrote between quotes, with the quote. */
   quotes: YamlQuote[];
+  /** How many of those say the file prefers each quote, as `YamlLayout.preferredQuote` counts them. */
+  quoteVotes: Record<YamlQuote["style"], number>;
   /**
    * The pointers of the collections in `flows` wrapped over lines and of the scalars in `folds`
    * spread over lines inside a flow collection, which a rewrite writes on those lines again.
@@ -258,6 +260,16 @@ export interface YamlLayout {
    * double-quote it and change every such line of a file nothing else on it changed.
    */
   quotes: YamlQuote[];
+  /**
+   * The quote a rewrite puts around a key or string the document did not quote, where it has
+   * to quote one, such as the `"null"` a fix adds beside a type: the one most of the document's
+   * own quoted keys and strings use. Only those the other quote would have held as readily
+   * count, a double-quoted one with no escape and no single quote in it and a single-quoted one
+   * with no double quote, since PyYAML single-quotes what it has to quote but double-quotes what
+   * it escapes (`"Use \u2014 here"`), and a formatter that prefers double quotes single-quotes a
+   * string holding one. Double quotes where single ones are not the majority.
+   */
+  preferredQuote: YamlQuote["style"];
 }
 
 /** A key or a string a YAML document writes between quotes. */
@@ -437,6 +449,7 @@ export function readYaml(text: string): {
     flows: [],
     folds: [],
     quotes: [],
+    quoteVotes: { '"': 0, "'": 0 },
     held: new Set(),
   };
   const value = parseDocument(state);
@@ -454,7 +467,7 @@ export function readYaml(text: string): {
     if (raw.trim() !== "" || state.content.has(n) || last) return [];
     return [{ line: n, pointer: entryBelow(n, starts, state) }];
   });
-  const layout = {
+  const layout: YamlLayout = {
     indentSequences: state.indentSequences ?? true,
     sequences: [...state.sequences.values()],
     // With no flow collection read, every list the value holds is a block sequence of the file.
@@ -462,6 +475,7 @@ export function readYaml(text: string): {
     folds: state.folds,
     flows: state.flows,
     quotes: state.quotes,
+    preferredQuote: state.quoteVotes["'"] > state.quoteVotes['"'] ? "'" : '"',
   };
   return { value, comments: found.map(({ n }) => n), attached: attach(found, starts, state), blanks, layout };
 }
@@ -704,7 +718,7 @@ function parseMapping(state: State, indent: number): Record<string, unknown> {
     const rest = line.text.slice(end + 1).trim();
     state.index += 1;
     const outer = enter(state, line, key);
-    noteQuote(state, line.text[0], true);
+    noteQuote(state, line.text.slice(0, end), true);
     if (rest === "") state.keyBelow = { at: state.at, column: indent };
     mapping[key] = rest === "" ? parseNodeBelow(state, indent) : parseValueOnLine(state, line, rest, indent);
     state.at = outer;
@@ -725,10 +739,17 @@ function enter(state: State, line: Line, token: string | number): string {
 
 /**
  * Records that the string at `at`, or the key of the entry there, is written between quotes,
- * where `mark`, the first character it is written with, is one.
+ * where `spelled`, the scalar as the file wrote it, opens with one, and counts it towards the
+ * quote the file prefers where the other quote would have held it as readily. What may follow
+ * the closing quote in `spelled`, the spaces and the colon after a key, holds neither quote nor
+ * an escape.
  */
-function noteQuote(state: State, mark: string | undefined, key: boolean, at = state.at): void {
-  if (mark === '"' || mark === "'") state.quotes.push({ pointer: at, key, style: mark });
+function noteQuote(state: State, spelled: string, key: boolean, at = state.at): void {
+  const mark = spelled[0];
+  if (mark !== '"' && mark !== "'") return;
+  state.quotes.push({ pointer: at, key, style: mark });
+  const inside = spelled.slice(1);
+  if (mark === '"' ? !/[\\']/.test(inside) : !inside.includes('"')) state.quoteVotes[mark] += 1;
 }
 
 /**
@@ -843,20 +864,23 @@ function parseFlowOnLines(state: State, line: Line, text: string, minIndent: num
  * quote closed before it, so that line is read as it always was.
  */
 function parseQuotedOnLines(state: State, line: Line, text: string, minIndent: number): string {
-  noteQuote(state, text[0], false);
   let value: string;
-  if (line.comment) value = parseInline(text, line) as string;
-  else {
+  if (line.comment) {
+    value = parseInline(text, line) as string;
+    noteQuote(state, text, false);
+  } else {
     // The value with the trailing spaces `text` gave up, which an escape before them may need.
     const written = line.raw.slice(line.raw.trimEnd().length - text.length);
     const scanner: Scanner = { text: written, pos: 0, line };
     const below = state.index;
     value = readQuoted(scanner, { state, minIndent, opened: line });
-    if (scanner.line !== line) {
+    if (scanner.line === line) noteQuote(state, written.slice(0, scanner.pos), false);
+    else {
       // Recorded off the raw text, since an escape or a run of spaces inside the quotes is a
       // character of the string, which the folded value alone cannot give back.
       const middle = state.lines.slice(below, state.index - 1).map((next) => next.raw.replace(/^[ \t]+/, "").replace(/^[ \t]*$/, ""));
       const lines = [written, ...middle, scanner.text.slice(0, scanner.pos)];
+      noteQuote(state, lines.join("\n"), false);
       state.folds.push({ pointer: state.at, style: written[0] === '"' ? '"' : "'", lines });
     }
     const after = scanner.text.slice(scanner.pos);
@@ -1204,19 +1228,23 @@ function parseFlowNode(scanner: Scanner, inFlow: boolean, at?: string, key?: Flo
  */
 function readQuotedOver(scanner: Scanner, at: string | undefined): string {
   const opened = scanner.line;
-  const written = scanner.text.slice(scanner.pos);
+  const start = scanner.pos;
+  const written = scanner.text.slice(start);
   const { more } = scanner;
   const below = more?.state.index ?? 0;
   const value = readQuoted(scanner, more);
   if (more === undefined || at === undefined) return value;
-  noteQuote(more.state, written[0], false, at);
-  if (scanner.line === opened) return value;
+  if (scanner.line === opened) {
+    noteQuote(more.state, scanner.text.slice(start, scanner.pos), false, at);
+    return value;
+  }
   const between = more.state.lines.slice(below, more.state.index - 1);
+  const middle = between.map(({ raw }) => raw.replace(/^[ \t]+/, "").replace(/^[ \t]*$/, ""));
+  const lines = [written, ...middle, scanner.text.slice(0, scanner.pos)];
+  noteQuote(more.state, lines.join("\n"), false, at);
   const indents = new Set([...between.filter(({ raw }) => raw.trim() !== "").map(({ indent }) => indent), scanner.line.indent]);
   const indent = [...indents][0]! - baseOf(more.opened);
   if (indents.size > 1 || indent <= 0) return value;
-  const middle = between.map(({ raw }) => raw.replace(/^[ \t]+/, "").replace(/^[ \t]*$/, ""));
-  const lines = [written, ...middle, scanner.text.slice(0, scanner.pos)];
   const width = foldWidth(opened, lines, baseOf(more.opened), indent);
   more.state.folds.push({ pointer: at, style: written[0] === '"' ? '"' : "'", lines, indent, width });
   more.state.held.add(at);
@@ -1411,14 +1439,14 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     skipSeparation(scanner);
     const from = scanner.line;
     const start = startsLine(scanner) ? { line: from, column: from.indent } : undefined;
-    const mark = scanner.text[scanner.pos];
+    const keyStart = scanner.pos;
     const key = parseFlowKey(scanner);
     if (Object.prototype.hasOwnProperty.call(mapping, key)) {
       throw new YamlError(scanner.line.n, `duplicate key ${JSON.stringify(key)}`);
     }
     const pointer = at === undefined ? undefined : joinPointer(at, key);
     const state = scanner.more?.state;
-    if (state !== undefined && pointer !== undefined) noteQuote(state, mark, true, pointer);
+    if (state !== undefined && pointer !== undefined) noteQuote(state, scanner.text.slice(keyStart, scanner.pos), true, pointer);
     // Where the value starts, which for one written on the line below its key is not where the entry does.
     skipSeparation(scanner);
     const opens = scanner.line;
