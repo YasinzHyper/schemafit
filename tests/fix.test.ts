@@ -623,8 +623,10 @@ describe("fix", () => {
       id: { type: "string" },
       score: { type: ["integer", "string", "null"] },
       owner: { anyOf: [{ type: "string" }, { type: "integer" }, { type: "null" }] },
-      reply: { description: "The last reply.", anyOf: [{ $ref: "#/$defs/reply" }, { type: "null" }] },
+      reply: { anyOf: [{ $ref: "#/$defs/reply" }, { type: "null" }], description: "The last reply." },
     });
+    // The anyOf stands where the $ref stood, so the keywords beside it keep their places.
+    expect(Object.keys((schema.properties as Record<string, object>).reply as object)).toEqual(["anyOf", "description"]);
     expect(schema.required).toEqual(["id", "score", "owner", "reply"]);
     expect(applied).toEqual([
       {
@@ -632,6 +634,8 @@ describe("fix", () => {
         provider: "openai",
         path: "",
         title: 'Add score, owner, reply to "required", and "null" to the type of score, owner, reply.',
+        // What pointed at the $ref, a comment read off a YAML file, follows it into the first branch.
+        renames: [["/properties/reply/$ref", "/properties/reply/anyOf/0/$ref"]],
       },
     ]);
     expect(lint(schema, { providers: ["openai"] }).findings).toEqual([]);
@@ -645,6 +649,8 @@ describe("fix", () => {
       shape: { const: { sides: 3 } },
       pick: { type: "string", const: "a", enum: ["a", "b"] },
       at: { type: ["string", "null"] },
+      // A malformed anyOf beside a $ref is not written over by the one the $ref would be wrapped in.
+      link: { $ref: "#/$defs/link", anyOf: "none" },
     };
     const { schema, applied } = fix(
       { type: "object", additionalProperties: false, properties, required: [] },
@@ -652,8 +658,8 @@ describe("fix", () => {
     );
 
     expect(schema.properties).toEqual(properties);
-    expect(schema.required).toEqual(["kind", "size", "shape", "pick", "at"]);
-    expect(applied[0]?.title).toBe('Add kind, size, shape, pick, at to "required".');
+    expect(schema.required).toEqual(["kind", "size", "shape", "pick", "at", "link"]);
+    expect(applied[0]?.title).toBe('Add kind, size, shape, pick, at, link to "required".');
     expect(applied[0]).not.toHaveProperty("renames");
   });
 

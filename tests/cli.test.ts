@@ -1865,6 +1865,60 @@ additionalProperties: false
     expect((await cli(["-p", "openai", file])).code).toBe(0);
   });
 
+  it("--fix --write carries the comments and quotes of a $ref over to the anyOf it is wrapped in, where the $ref stood", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "order.yaml");
+    // The file prefers double quotes, and single-quotes its $refs as PyYAML does.
+    await writeFile(
+      file,
+      `type: object
+properties:
+  name: {type: string, description: "Full name: given, then family"}
+  ship_to:
+    # Where the parcel goes.
+    $ref: '#/$defs/addr' # left out for a pickup
+    description: "Shipping address: street, city"
+  bill_to:
+    description: "Billing address: street, city"
+
+    $ref: '#/$defs/addr'
+  return_to: {$ref: '#/$defs/addr'} # rarely set
+required: [name]
+additionalProperties: false
+$defs:
+  addr: {type: object, properties: {city: {type: string}}, required: [city], additionalProperties: false, description: "Postal address: one line"}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // Only the lines of each $ref change: its comments and its quotes go with it into the first
+    // branch, and the empty line above one still keeps the anyOf apart from the entry above it.
+    expect(await readFile(file, "utf8")).toBe(`type: object
+properties:
+  name: {type: string, description: "Full name: given, then family"}
+  ship_to:
+    anyOf:
+      # Where the parcel goes.
+      - $ref: '#/$defs/addr' # left out for a pickup
+      - type: "null"
+    description: "Shipping address: street, city"
+  bill_to:
+    description: "Billing address: street, city"
+
+    anyOf:
+      - $ref: '#/$defs/addr'
+      - type: "null"
+  return_to: {anyOf: [{$ref: '#/$defs/addr'}, {type: "null"}]} # rarely set
+required: [name, ship_to, bill_to, return_to]
+additionalProperties: false
+$defs:
+  addr: {type: object, properties: {city: {type: string}}, required: [city], additionalProperties: false, description: "Postal address: one line"}
+`);
+    expect((await cli(["-p", "openai", file])).code).toBe(0);
+  });
+
   it("--fix --write carries the comments of a root it wraps into the wrapper, and keeps those of what stays at the root", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "list.yaml");

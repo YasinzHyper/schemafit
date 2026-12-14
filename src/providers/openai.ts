@@ -182,10 +182,10 @@ function nullable(schema: JsonSchema): JsonSchema {
     return { ...schema, anyOf: [...branches, { type: "null" }] };
   }
 
-  // A $ref cannot carry a type of its own, so the union goes around it.
-  if (typeof schema.$ref === "string") {
-    const { $ref, ...rest } = schema;
-    return { ...rest, anyOf: [{ $ref }, { type: "null" }] };
+  // A $ref cannot carry a type of its own, so the union goes around it, where the $ref stood.
+  // An "anyOf" that is not a list is left alone rather than written over.
+  if (typeof schema.$ref === "string" && !("anyOf" in schema)) {
+    return replaceEntry(schema, "$ref", { anyOf: [{ $ref: schema.$ref }, { type: "null" }] });
   }
 
   return schema;
@@ -234,6 +234,7 @@ const allRequired: Rule = {
       const enums = pick((before, after) => after.enum !== before.enum);
       const literals = pick((before, after) => "const" in before && !("const" in after));
       const typeless = pick((before, after) => typesOf(before).length === 0 && typesOf(after).length > 0);
+      const wrapped = pick((before, after) => "$ref" in before && !("$ref" in after));
 
       const typed = nullified.length > 0 ? `, and "null" to the type of ${nullified.join(", ")}` : "";
       const listed = enums.length > 0 ? `, and to the enum of ${enums.join(", ")}` : "";
@@ -249,8 +250,12 @@ const allRequired: Rule = {
         hint: 'Add them to "required". To keep a field optional, make it nullable: "type": ["string", "null"].',
         fix: {
           title: `Add ${missing.join(", ")} to "required"${typed}${listed}${tail}.`,
-          // A comment on a "const" goes with it to the "enum" it becomes.
-          renames: literals.map((key) => [joinPointer("", "properties", key, "const"), joinPointer("", "properties", key, "enum")]),
+          // A comment on a "const" goes with it to the "enum" it becomes, and one on a "$ref" to
+          // the first branch of the "anyOf" it is wrapped in.
+          renames: [
+            ...literals.map((key) => [joinPointer("", "properties", key, "const"), joinPointer("", "properties", key, "enum")] as const),
+            ...wrapped.map((key) => [joinPointer("", "properties", key, "$ref"), joinPointer("", "properties", key, "anyOf", "0", "$ref")] as const),
+          ],
           rewrite(schema) {
             const current = schema.properties;
             if (!isJsonSchema(current)) return schema;
