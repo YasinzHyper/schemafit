@@ -536,7 +536,7 @@ async function planFix(file: string, request: FixRequest, io: CliIo): Promise<Pl
       const rewrapped = rewrappedRoot(found.pointer, applied);
       if (rewrapped !== undefined) ({ flows: movedFlows, folds: movedFolds } = unwrapAround(rewrapped, movedFlows, movedFolds));
       moved = moved.map((comment) => follow(comment, move));
-      movedBlanks = movedBlanks.map((blank) => follow(blank, move));
+      movedBlanks = movedBlanks.map((blank) => follow(blank, rewrapped === undefined ? (pointer) => atLevel(pointer, move(pointer)) : move));
       movedFolds = movedFolds.map((folded) => follow(folded, move));
       movedSequences = movedSequences.map((sequence) => follow(sequence, move));
       movedFlows = movedFlows.map((flow) => follow(flow, move));
@@ -598,6 +598,18 @@ function follow<T extends { pointer: string | null }>(item: T, move: (pointer: s
   if (item.pointer === null) return item;
   const pointer = move(item.pointer);
   return pointer === item.pointer ? item : { ...item, pointer };
+}
+
+/**
+ * Where an empty line above the entry at `pointer` goes once a rename has moved that entry to
+ * `moved`. The line keeps the entry apart from the one above it, so where the rename nests the
+ * entry deeper under a key that takes its place, as the `anyOf` a `$ref` is wrapped in does, the
+ * line goes above that key rather than between the key and its first item.
+ */
+function atLevel(pointer: string, moved: string): string {
+  const parent = pointer.slice(0, pointer.lastIndexOf("/"));
+  if (pointer === "" || !moved.startsWith(`${parent}/`)) return moved;
+  return moved.split("/").slice(0, pointer.split("/").length).join("/");
 }
 
 /**
