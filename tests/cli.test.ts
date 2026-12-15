@@ -1225,6 +1225,44 @@ $defs:
     );
   });
 
+  it("--fix --write keeps a JSON document saved as .yaml JSON, changing only the lines a fix touches", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    // Every key and string used to lose its quotes, so every line of the file changed.
+    await writeFile(
+      file,
+      `{
+  "type": "object",
+  "properties": {
+    "title": { "type": "string" },
+    "status": { "oneOf": [{ "const": "open" }, { "const": "closed" }] },
+    "link": { "type": "string", "format": "uri" }
+  },
+  "required": ["title", "status"]
+}
+`,
+    );
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    // The renamed key keeps its quotes, and the keys and strings a fix adds are quoted as the rest.
+    const written = await readFile(file, "utf8");
+    expect(written).toBe(`{
+  "type": "object",
+  "properties": {
+    "title": { "type": "string" },
+    "status": { "anyOf": [{ "const": "open" }, { "const": "closed" }] },
+    "link": {
+      "type": ["string", "null"],
+      "description": "Must be an absolute URI, such as https://example.com/a."
+    }
+  },
+  "required": ["title", "status", "link"],
+  "additionalProperties": false
+}
+`);
+    expect(() => JSON.parse(written)).not.toThrow();
+  });
+
   it("--fix --write single-quotes the strings a fix adds to a file PyYAML wrote, as PyYAML would", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "switch.yaml");

@@ -346,6 +346,7 @@ tags: []
       flows: [{ pointer: "/anyOf/1/required", kind: "sequence", padded: false, width: 15 }],
       quotes: [],
       preferredQuote: '"',
+      quotesEvery: { keys: false, strings: false },
     });
     expect(stringifyYaml(value, comments)).toBe(stringifyYaml(value, comments, [], { indentSequences: true }));
   });
@@ -562,16 +563,18 @@ required:
     expect(stringifyYaml(value, [], [], layout)).toBe(text);
   });
 
-  it("keeps a JSON document saved as YAML spread over its lines", () => {
+  it("keeps a JSON document saved as YAML spread over its lines, and JSON, with what a fix adds quoted as the file quotes the rest", () => {
     const { value, layout } = readYaml('{\n  "type": "object",\n  "required": [\n    "id"\n  ]\n}\n');
-    expect(stringifyYaml({ ...(value as object), additionalProperties: false }, [], [], layout)).toBe(`{
-  type: object,
-  required: [
-    id
+    const written = stringifyYaml({ ...(value as object), additionalProperties: false }, [], [], layout);
+    expect(written).toBe(`{
+  "type": "object",
+  "required": [
+    "id"
   ],
-  additionalProperties: false
+  "additionalProperties": false
 }
 `);
+    expect(JSON.parse(written)).toEqual({ type: "object", required: ["id"], additionalProperties: false });
   });
 
   it("writes what a fix adds to a collection spread over lines one entry to a line, spacing it as the file spaces its others", () => {
@@ -639,7 +642,7 @@ required: [ticket]
           title:
             {
               type: [string, "null"],
-              description: Short title. Must be at most 120 characters long.,
+              description: "Short title. Must be at most 120 characters long.",
             },
         },
     }
@@ -668,17 +671,17 @@ required:
       additionalProperties: false,
     };
     expect(stringifyYaml(value, [], [], { ...layout, flows })).toBe(`{
-  type: object,
-  properties: {
-    result: {
-      type: array,
-      items: {
-        type: string
+  "type": "object",
+  "properties": {
+    "result": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   },
-  required: [result],
-  additionalProperties: false
+  "required": ["result"],
+  "additionalProperties": false
 }
 `);
   });
@@ -1098,21 +1101,70 @@ additionalProperties: false
     // A single-quoted scalar has no escape for a tab.
     expect(stringifyYaml({ a: "on\toff" }, [], [], { preferredQuote: "'" })).toBe('a: "on\\toff"\n');
     // What a JSON document saved as YAML quotes every string with.
-    const { layout } = readYaml('{"type": "object", "properties": {"on": {"type": "boolean"}}}\n');
-    expect(stringifyYaml({ type: "object", properties: { on: { type: ["boolean", "null"] } }, required: ["on"] }, [], [], layout)).toBe(
-      '{type: object, properties: {"on": {type: [boolean, "null"]}}, required: ["on"]}\n',
+    const { layout } = readYaml('{"properties": {"on": {"type": "boolean"}}}\n');
+    expect(stringifyYaml({ properties: { on: { type: ["boolean", "null"] } }, required: ["on"] }, [], [], layout)).toBe(
+      '{"properties": {"on": {"type": ["boolean", "null"]}}, "required": ["on"]}\n',
     );
     // A string the file double-quoted stays that way in a file that prefers single quotes.
     const mixed = readYaml("a: 'x: y'\nb: 'x: z'\nc: \"x: w\"\n").layout;
     expect(stringifyYaml({ a: "x: y", b: "x: z", c: "x: w", d: "x: v" }, [], [], mixed)).toBe("a: 'x: y'\nb: 'x: z'\nc: \"x: w\"\nd: 'x: v'\n");
   });
 
-  it("quotes a string the file single-quoted as it would any other where single quotes cannot hold it or it no longer needs them", () => {
+  it("double-quotes a string the file single-quoted where single quotes cannot hold it, and keeps them where it no longer needs them", () => {
     const { layout } = readYaml("description: 'a: b'\ntitle: 'yes'\nnote: \"c: d\"\n");
-    // A single-quoted scalar has no escapes for a tab, a string a plain scalar reads as is
-    // written plain, and one the file double-quoted stays double-quoted.
+    // A single-quoted scalar has no escapes for a tab, a string a plain scalar would read as
+    // keeps the quotes the file wrote it in, and one the file double-quoted stays double-quoted.
     expect(stringifyYaml({ description: "a: b\tc", title: "yes please", note: "c: d" }, [], [], layout)).toBe(
-      'description: "a: b\\tc"\ntitle: yes please\nnote: "c: d"\n',
+      'description: "a: b\\tc"\ntitle: \'yes please\'\nnote: "c: d"\n',
+    );
+  });
+
+  it("keeps the quotes of a key or string the file quoted where a plain scalar would read the same", () => {
+    // What an author who quotes some strings writes, and Prettier keeps as written: a fix that
+    // adds an entry used to take the quotes off every one of them, which no plain scalar needs.
+    const text = `"type": object
+properties:
+  title:
+    type: 'string'
+    description: "The title of the ticket"
+  body:
+    type: string
+    description: "First line.\\nSecond line."
+  tags: {type: array, items: {"type": "string"}, description: 'Labels, such as bug'}
+required: ["title", body]
+`;
+    const { value, layout } = readYaml(text);
+    // A string the file quoted over two lines stays quoted rather than become a literal block.
+    expect(stringifyYaml({ ...(value as object), additionalProperties: false }, [], [], layout)).toBe(`${text}additionalProperties: false\n`);
+  });
+
+  it("wraps a string the file quoted on one line inside a wrapped flow collection afresh in its quotes, where a plain scalar would read the same", () => {
+    const { layout } = readYaml(`{type: object, properties: {link: {type: string, maxLength: 200,
+      description: "The page to keep."}}, required: [link]}
+`);
+    // What the fix for openai/undocumented-keyword makes of it: no maxLength, and a longer description.
+    const value = {
+      type: "object",
+      properties: { link: { type: "string", description: "The page to keep. Must be at most 200 characters long." } },
+      required: ["link"],
+    };
+    expect(stringifyYaml(value, [], [], layout)).toBe(`{type: object, properties: {link: {type: string,
+      description: "The page to keep. Must be at most 200
+        characters long."}}, required: [link]}
+`);
+  });
+
+  it("quotes the keys or the strings a fix adds in a file that quotes every one of its kind, and leaves the rest plain", () => {
+    // Every string quoted, and no key.
+    const strings = readYaml('type: "object"\nproperties:\n  size: {type: "integer"}\n').layout;
+    const sized = { type: "object", properties: { size: { type: ["integer", "null"] } }, required: ["size"], additionalProperties: false };
+    expect(stringifyYaml(sized, [], [], strings)).toBe(
+      'type: "object"\nproperties:\n  size: {type: ["integer", "null"]}\nrequired: ["size"]\nadditionalProperties: false\n',
+    );
+    // Every key quoted, and not every string, in the quote the file prefers.
+    const keys = readYaml("'type': object\n'properties':\n  'size': {'type': integer}\n").layout;
+    expect(stringifyYaml(sized, [], [], keys)).toBe(
+      "'type': object\n'properties':\n  'size': {'type': [integer, 'null']}\n'required': [size]\n'additionalProperties': false\n",
     );
   });
 
