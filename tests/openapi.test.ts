@@ -353,6 +353,88 @@ describe("openApiInlineSchemas", () => {
     ]);
   });
 
+  it("finds the operations of OpenAPI 3.2's query field and additionalOperations map, named by the method as the key spells it", () => {
+    const document = withPaths({
+      "/pets": {
+        additionalOperations: {
+          COPY: { requestBody: json(order), responses: { "201": json(order) } },
+          purge: { responses: { "200": json(order), "204": { description: "Purged" } } },
+        },
+        query: { requestBody: json(order), responses: { "200": json(order) } },
+        get: { responses: { "200": json(order) } },
+      },
+    });
+    expect(openApiInlineSchemas(document).map(({ name, pointer }) => [name, pointer])).toEqual([
+      ["GET /pets 200 response, application/json", "/paths/~1pets/get/responses/200/content/application~1json/schema"],
+      ["QUERY /pets request body, application/json", "/paths/~1pets/query/requestBody/content/application~1json/schema"],
+      ["QUERY /pets 200 response, application/json", "/paths/~1pets/query/responses/200/content/application~1json/schema"],
+      [
+        "COPY /pets request body, application/json",
+        "/paths/~1pets/additionalOperations/COPY/requestBody/content/application~1json/schema",
+      ],
+      [
+        "COPY /pets 201 response, application/json",
+        "/paths/~1pets/additionalOperations/COPY/responses/201/content/application~1json/schema",
+      ],
+      [
+        "purge /pets 200 response, application/json",
+        "/paths/~1pets/additionalOperations/purge/responses/200/content/application~1json/schema",
+      ],
+    ]);
+  });
+
+  it("reads query and additionalOperations wherever a path item is declared", () => {
+    const item = { query: { requestBody: json(order) }, additionalOperations: { SEARCH: { requestBody: json(order) } } };
+    const document = { ...withPaths({}), webhooks: { lookup: item } } as Record<string, unknown>;
+    document.components = { pathItems: { Lookup: item } };
+    expect(openApiInlineSchemas(document).map(({ name, keys }) => [name, keys.slice(0, -4).join(" ")])).toEqual([
+      ["QUERY webhook lookup request body, application/json", "webhooks lookup query"],
+      ["SEARCH webhook lookup request body, application/json", "webhooks lookup additionalOperations SEARCH"],
+      ["QUERY path item Lookup request body, application/json", "components pathItems Lookup query"],
+      ["SEARCH path item Lookup request body, application/json", "components pathItems Lookup additionalOperations SEARCH"],
+    ]);
+  });
+
+  it("finds the media types OpenAPI 3.2 keeps under components, and skips a Reference Object in place of one", () => {
+    const document = withPaths(
+      {
+        "/orders": {
+          post: {
+            requestBody: {
+              content: {
+                "application/json": { $ref: "#/components/mediaTypes/Order" },
+                // A field beside the $ref of a Reference Object "SHALL be ignored".
+                "application/xml": { $ref: "#/components/mediaTypes/Order", schema: order },
+              },
+            },
+          },
+        },
+      },
+      { Tag: tag },
+    ) as Record<string, unknown>;
+    document.components = {
+      ...(document.components as object),
+      mediaTypes: {
+        Order: { schema: order, example: { quantity: 1 } },
+        Alias: { $ref: "#/components/mediaTypes/Order" },
+        Tagged: { schema: { $ref: "#/components/schemas/Tag" } },
+        Untyped: { example: "anything" },
+      },
+    };
+    expect(openApiInlineSchemas(document).map(({ name, pointer, wrapper, schema }) => [name, pointer, wrapper, schema])).toEqual([
+      ["Order media type", "/components/mediaTypes/Order/schema", "OpenAPI media type", order],
+    ]);
+  });
+
+  it("bundles the components a media type kept under components references", () => {
+    const media = { schema: strictObject({ tag: { $ref: "#/components/schemas/Tag" } }) };
+    const document = { ...withPaths({}, { Tag: tag }) } as Record<string, unknown>;
+    document.components = { ...(document.components as object), mediaTypes: { Tagged: media } };
+    const [found] = openApiInlineSchemas(document);
+    expect(found?.copied).toEqual(["Tag"]);
+    expect(found?.wrapper).toBe("OpenAPI media type, with the components it references under $defs");
+  });
+
   it("leaves out the schemas of response headers and of the headers and parameters kept under components", () => {
     const header = { schema: { type: "integer" } };
     const document = {
@@ -752,6 +834,29 @@ describe("fixOpenApi, for the schemas declared inline", () => {
     });
     expect(rewritten.webhooks.newPet.post).toEqual({ requestBody: json(fixedLoose) });
     expect(rewritten.components.requestBodies.Pet).toEqual(json(fixedLoose));
+    // The input is left as it was.
+    expect(loose).toEqual({ type: "object", properties: { id: { type: "string" } } });
+  });
+
+  it("fixes one in a query operation, an additional operation, and a media type component, and puts each back where it was declared", () => {
+    const loose = { type: "object", properties: { id: { type: "string" } } };
+    const document = withPaths({
+      "/pets": { query: { requestBody: json(loose) }, additionalOperations: { COPY: { requestBody: json(loose) } } },
+    }) as Record<string, unknown>;
+    document.components = { schemas: {}, mediaTypes: { Pet: { schema: loose, example: { id: "a" } } } };
+    const { document: fixed, inline } = fixOpenApi(document, { providers: ["openai"] });
+    const fixes = ["openai/additional-properties-false", "openai/all-required"];
+    expect(inline.map(({ name, applied }) => [name, applied.map((item) => item.ruleId).sort()])).toEqual([
+      ["QUERY /pets request body, application/json", fixes],
+      ["COPY /pets request body, application/json", fixes],
+      ["Pet media type", fixes],
+    ]);
+    const fixedLoose = strictObject({ id: { type: ["string", "null"] } });
+    expect(bodyOf(fixed, "query")).toEqual(fixedLoose);
+    expect(at(fixed, "/pets", "additionalOperations", "COPY")).toEqual({ requestBody: json(fixedLoose) });
+    expect((fixed as { components: { mediaTypes: unknown } }).components.mediaTypes).toEqual({
+      Pet: { schema: fixedLoose, example: { id: "a" } },
+    });
     // The input is left as it was.
     expect(loose).toEqual({ type: "object", properties: { id: { type: "string" } } });
   });
