@@ -255,9 +255,11 @@ export interface YamlLayout {
   flows: YamlFlow[];
   /**
    * Every key and string the document writes between quotes, with the quote it uses, so a
-   * rewrite that has to quote one quotes it the same way: PyYAML single-quotes what a plain
-   * scalar would not read as (`$ref: '#/$defs/addr'`, `'on':`), where a writer of its own would
-   * double-quote it and change every such line of a file nothing else on it changed.
+   * rewrite quotes each one the same way: PyYAML single-quotes what a plain scalar would not
+   * read as (`$ref: '#/$defs/addr'`, `'on':`), where a writer of its own would double-quote it,
+   * and an author or a JSON document saved as `.yaml` quotes what would read the same plain
+   * (`"type": "object"`), where a writer of its own would leave the quotes off, and either
+   * would change every such line of a file nothing else on it changed.
    */
   quotes: YamlQuote[];
   /**
@@ -270,6 +272,13 @@ export interface YamlLayout {
    * string holding one. Double quotes where single ones are not the majority.
    */
   preferredQuote: YamlQuote["style"];
+  /**
+   * Whether the document writes every key it holds between quotes, and every string, as a JSON
+   * document saved as `.yaml` writes both, so a rewrite quotes the keys or the strings a fix adds
+   * too, between `preferredQuote`, rather than leave them plain among the file's quoted ones.
+   * False for a kind the document holds none of.
+   */
+  quotesEvery: { keys: boolean; strings: boolean };
 }
 
 /** A key or a string a YAML document writes between quotes. */
@@ -476,8 +485,33 @@ export function readYaml(text: string): {
     flows: state.flows,
     quotes: state.quotes,
     preferredQuote: state.quoteVotes["'"] > state.quoteVotes['"'] ? "'" : '"',
+    quotesEvery: quotesEvery(value, state.quotes),
   };
   return { value, comments: found.map(({ n }) => n), attached: attach(found, starts, state), blanks, layout };
+}
+
+/** Whether `quotes` names every key the value holds, and every string, as `YamlLayout.quotesEvery` says. */
+function quotesEvery(value: unknown, quotes: readonly YamlQuote[]): YamlLayout["quotesEvery"] {
+  const quoted = new Set(quotes.map(({ pointer, key }) => `${key ? "key" : "string"} ${pointer}`));
+  const held = { keys: 0, strings: 0 };
+  const every = { keys: true, strings: true };
+  const visit = (node: unknown, pointer: string): void => {
+    if (typeof node === "string") {
+      held.strings += 1;
+      every.strings &&= quoted.has(`string ${pointer}`);
+    } else if (Array.isArray(node)) {
+      node.forEach((item, index) => visit(item, joinPointer(pointer, index)));
+    } else if (typeof node === "object" && node !== null) {
+      for (const [key, item] of Object.entries(node)) {
+        const at = joinPointer(pointer, key);
+        held.keys += 1;
+        every.keys &&= quoted.has(`key ${at}`);
+        visit(item, at);
+      }
+    }
+  };
+  visit(value, "");
+  return { keys: every.keys && held.keys > 0, strings: every.strings && held.strings > 0 };
 }
 
 /**

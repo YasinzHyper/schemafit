@@ -813,7 +813,16 @@ last: 1
       false,
     ],
   ])("reads the indentation of a sequence under a key %s", (_, text, indentSequences, sequences, blockLists) => {
-    expect(readYaml(text).layout).toEqual({ indentSequences, sequences, blockLists, folds: [], flows: [], quotes: [], preferredQuote: '"' });
+    expect(readYaml(text).layout).toEqual({
+      indentSequences,
+      sequences,
+      blockLists,
+      folds: [],
+      flows: [],
+      quotes: [],
+      preferredQuote: '"',
+      quotesEvery: { keys: false, strings: false },
+    });
   });
 
   it.each([
@@ -827,7 +836,16 @@ last: 1
       [{ pointer: "/required", kind: "sequence", padded: false, width: 16 }],
     ],
   ])("takes a file with %s for one that indents its sequences", (_, text, sequences, blockLists, flows) => {
-    expect(readYaml(text).layout).toEqual({ indentSequences: true, sequences, blockLists, folds: [], flows, quotes: [], preferredQuote: '"' });
+    expect(readYaml(text).layout).toEqual({
+      indentSequences: true,
+      sequences,
+      blockLists,
+      folds: [],
+      flows,
+      quotes: [],
+      preferredQuote: '"',
+      quotesEvery: { keys: false, strings: false },
+    });
   });
 
   it.each([
@@ -1080,6 +1098,20 @@ title: 'A title
     ["the same inside a flow collection", "{a: 'x: y', b: \"one\n    \\ttwo\"}\n", "'"],
   ])("prefers the quote most of the quoted keys and strings of %s use", (_, text, preferredQuote) => {
     expect(readYaml(text).layout.preferredQuote).toBe(preferredQuote);
+  });
+
+  it.each([
+    ["a JSON document saved as YAML", '{\n  "type": "object",\n  "required": ["on"],\n  "properties": {"on": {"type": "boolean"}}\n}\n', true, true],
+    ["a file that quotes every string but no key", 'type: "object"\nrequired: ["on"]\nproperties:\n  "on": {type: "boolean"}\n', false, true],
+    ["a file that quotes every key but not every string", '"type": object\n"required": [\'on\']\n', true, false],
+    // PyYAML quotes only what a plain scalar would not read as.
+    ["a file PyYAML wrote", "type: object\nrequired:\n- 'on'\n", false, false],
+    // A block scalar is a string the file did not quote.
+    ["a file with a description in a block scalar", '"type": "string"\n"description": |\n  Two\n  lines.\n', true, false],
+    ["a document that is one quoted string", "'#/$defs/flag'\n", false, true],
+    ["a file with no key and no string", "[1, true, null]\n", false, false],
+  ])("tells whether every key and every string of %s is quoted", (_, text, keys, strings) => {
+    expect(readYaml(text).layout.quotesEvery).toEqual({ keys, strings });
   });
 
   it.each([

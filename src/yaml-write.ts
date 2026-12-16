@@ -27,7 +27,10 @@
  * wrapped that way, and a quoted
  * scalar continued before its closing quote for one the file wrapped in quotes, each on the
  * lines the file wrapped it on, a literal block scalar (`|`) for any other string over several
- * lines, and every other string plain where it reads back as itself — in this reader and in a YAML 1.1 one, which
+ * lines the file did not quote, a key or string the file quoted between quotes wherever it is,
+ * so `"type": "object"` stays as it was, and one a fix adds the same way in a file that quotes
+ * every key, or every string, as a JSON document saved as `.yaml` quotes both, and every other
+ * string plain where it reads back as itself — in this reader and in a YAML 1.1 one, which
  * takes `yes` and `off` for booleans and `1_000`, `1:30`, and `2026-11-27` for numbers and dates,
  * and in PyYAML, which ends a plain scalar inside a flow collection at a `?` — and quoted where it
  * does not: between single quotes where the file wrote that key or string between them, as PyYAML
@@ -168,9 +171,20 @@ interface Layout {
   keyQuotes: Map<string, Quote>;
   /** The quote a key or string the file did not quote goes between where it has to be quoted. */
   preferredQuote: Quote;
+  /** Whether the file quotes every key it holds, and every string, so one it did not hold is quoted too. */
+  quotesEvery: YamlLayout["quotesEvery"];
 }
 
 type Quote = YamlQuote["style"];
+
+/**
+ * How a key or string is quoted: between `mark` where a plain scalar would not read back as it,
+ * and with `kept`, wherever it is, as the file quoted it, or quotes every one of its kind.
+ */
+interface Quoting {
+  mark: Quote;
+  kept: boolean;
+}
 
 /**
  * The lines written for a node, and the index of the one a comment after it goes on: the line
@@ -223,6 +237,7 @@ export function stringifyYaml(
     quotes: new Map((layout.quotes ?? []).filter(({ key }) => !key).map(({ pointer, style }) => [pointer, style])),
     keyQuotes: new Map((layout.quotes ?? []).filter(({ key }) => key).map(({ pointer, style }) => [pointer, style])),
     preferredQuote: layout.preferredQuote ?? '"',
+    quotesEvery: layout.quotesEvery ?? { keys: false, strings: false },
   };
   const end: string[] = [];
   for (const comment of comments) {
@@ -375,7 +390,9 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
         };
       }
     }
-    const scalarBlock = (wrapped?.style === ">" ? foldedBlock(value, wrapped.lines) : undefined) ?? literalBlock(value);
+    // A string the file quoted stays quoted, line breaks and all, rather than become a `|` block.
+    const literal = quoteAt(pointer, layout).kept ? undefined : literalBlock(value);
+    const scalarBlock = (wrapped?.style === ">" ? foldedBlock(value, wrapped.lines) : undefined) ?? literal;
     if (scalarBlock !== undefined) {
       const pad = " ".repeat(child);
       return {
@@ -691,12 +708,12 @@ function wrappedWithin(
   }
   if (typeof value !== "string") return undefined;
   const fold = layout.folds.get(pointer);
-  // A string that has to be quoted goes between the quote the file wrote it between, or the one
-  // the file prefers where it wrote the string plain.
-  const mark = quoteAt(pointer, layout);
-  if (fold === undefined) return outgrown ? refilledWithin(value, "plain", start, width, mark) : undefined;
+  // A string goes between the quote the file wrote it between, and one the file wrote plain
+  // between the one the file prefers where it has to be quoted.
+  const quoting = quoteAt(pointer, layout);
+  if (fold === undefined) return outgrown ? refilledWithin(value, "plain", start, width, quoting) : undefined;
   if (fold.style === ">" || fold.indent === undefined) return undefined;
-  if (fold.lines.length === 0) return refilledWithin(value, fold.style, start, width, mark);
+  if (fold.lines.length === 0) return refilledWithin(value, fold.style, start, width, quoting);
   const { style } = fold;
   const column = frame + fold.indent;
   const end = fold.width === undefined ? undefined : frame + fold.width;
@@ -705,11 +722,11 @@ function wrappedWithin(
     // A plain scalar a fix added a comma or a bracket to would end there inside the collection,
     // so it is wrapped afresh, quoted, as is any string the file's lines no longer hold.
     const kept = style === "plain" && (!lines?.every(inFlowPlain) || FLOW_START.test(lines[0] ?? "")) ? undefined : lines;
-    return kept ?? refilledLines(value, style, at, column, end ?? width, mark);
+    return kept ?? refilledLines(value, style, at, column, end ?? width, quoting);
   };
   const first = linesAt(start)?.[0];
   if (first === undefined) return undefined;
-  return { first, write: (pen) => writeLines(pen, linesAt(pen.line.length) ?? [flowScalar(value, false, mark)], column) };
+  return { first, write: (pen) => writeLines(pen, linesAt(pen.line.length) ?? [flowScalar(value, false, styled(style, quoting))], column) };
 }
 
 /**
@@ -723,16 +740,16 @@ function refilledWithin(
   style: "plain" | Quote,
   start: number,
   width: number,
-  mark: Quote,
+  quoting: Quoting,
 ): { first: string; write: (pen: Pen, held: number) => void } | undefined {
   // What goes on the line the string starts on does not depend on where the lines below it start.
-  const first = refilledLines(value, style, start, start, width, mark)?.[0];
+  const first = refilledLines(value, style, start, start, width, quoting)?.[0];
   if (first === undefined) return undefined;
   return {
     first,
     write: (pen, held) => {
       const column = held + INDENT;
-      writeLines(pen, refilledLines(value, style, pen.line.length, column, width, mark) ?? [flowScalar(value, false, style === "plain" ? mark : style)], column);
+      writeLines(pen, refilledLines(value, style, pen.line.length, column, width, quoting) ?? [flowScalar(value, false, styled(style, quoting))], column);
     },
   };
 }
@@ -755,12 +772,13 @@ function writeLines(pen: Pen, [opening = "", ...rest]: readonly string[], column
  * collection, where the lines the file wrapped it on would no longer fit, that those lines no
  * longer hold, as for a plain one a fix added a comma to, or that the file kept on one line and a
  * fix lengthened past a line of its own. A line is broken only at a single space
- * between two words, which is the space the break reads back as. A plain string that now has to
- * be quoted goes between `mark`, and a single-quoted one that cannot be, such as one holding a
- * line break, is double-quoted. Undefined where those lines would not read back as the string.
+ * between two words, which is the space the break reads back as. A string the file kept on one
+ * line is quoted as `quoting` says, a plain one that now has to be quoted between its `mark`, and
+ * a single-quoted one that cannot be, such as one holding a line break, is double-quoted.
+ * Undefined where those lines would not read back as the string.
  */
-function refilledLines(text: string, style: "plain" | Quote, start: number, indent: number, width: number, mark: Quote): string[] | undefined {
-  const spelled = style === "plain" ? flowScalar(text, false, mark) : flowScalar(text, true, style);
+function refilledLines(text: string, style: "plain" | Quote, start: number, indent: number, width: number, quoting: Quoting): string[] | undefined {
+  const spelled = flowScalar(text, false, styled(style, quoting));
   const [first = "", ...words] = spelled.split(/(?<=\S) (?=\S)/);
   const lines: string[] = [];
   let line = first;
@@ -891,40 +909,53 @@ function isPadded(value: unknown, pointer: string, layout: Layout): boolean {
 }
 
 /**
- * The quote a string at `pointer`, or with `key` the key of the entry there, goes between where it
- * has to be quoted: the one the file wrote it between, and for one the file did not quote, such as
- * one a fix adds or made unfit to be plain, the one the file prefers.
+ * How a string at `pointer`, or with `key` the key of the entry there, is quoted. One the file
+ * quoted keeps the quote the file wrote it between, wherever it is, so a `"type": "object"` stays
+ * as it was. One the file did not quote, such as one a fix adds or made unfit to be plain, goes
+ * between the quote the file prefers where it has to be quoted, and wherever it is in a file that
+ * quotes every one of its kind, as a JSON document saved as `.yaml` quotes every key and string.
  */
-function quoteAt(pointer: string, layout: Layout, key = false): Quote {
-  return (key ? layout.keyQuotes : layout.quotes).get(pointer) ?? layout.preferredQuote;
+function quoteAt(pointer: string, layout: Layout, key = false): Quoting {
+  const mark = (key ? layout.keyQuotes : layout.quotes).get(pointer);
+  return { mark: mark ?? layout.preferredQuote, kept: mark !== undefined || layout.quotesEvery[key ? "keys" : "strings"] };
+}
+
+/** How a string the file wrote in `style` is quoted: between its own quote, or as `quoting` says for a plain one. */
+function styled(style: "plain" | Quote, quoting: Quoting): Quoting {
+  return style === "plain" ? quoting : { mark: style, kept: true };
 }
 
 /**
- * A string inside a flow collection, plain where that reads back as the same string, and quoted
- * as `quoted` says otherwise. With `force`, quoted whatever it holds.
+ * A string inside a flow collection, plain where that reads back as the same string and
+ * `quoting` keeps no quote, and quoted as `quoted` says otherwise. With `force`, quoted whatever
+ * it holds.
  */
-function flowScalar(text: string, force: boolean, style?: Quote): string {
-  return !force && isPlain(text, false) && !FLOW_BREAKS.test(text) && !FLOW_START.test(text) ? text : quoted(text, style, false);
+function flowScalar(text: string, force: boolean, quoting?: Quoting): string {
+  const plain = !force && !quoting?.kept && isPlain(text, false) && !FLOW_BREAKS.test(text) && !FLOW_START.test(text);
+  return plain ? text : quoted(text, quoting?.mark, false);
 }
 
 /**
  * A scalar, or an empty collection, written on the line it belongs to, a string quoted as
- * `quoted` says where it has to be.
+ * `scalar` says.
  */
-function inline(value: unknown, style?: Quote): string {
-  if (typeof value === "string") return scalar(value, false, style);
+function inline(value: unknown, quoting?: Quoting): string {
+  if (typeof value === "string") return scalar(value, false, quoting);
   if (Array.isArray(value)) return "[]";
   if (isObject(value)) return "{}";
   return JSON.stringify(value);
 }
 
-/** A string as a plain scalar where that reads back as the same string, and quoted as `quoted` says otherwise. */
-function scalar(text: string, key: boolean, style?: Quote): string {
-  return isPlain(text, key) ? text : quoted(text, style, key);
+/**
+ * A string as a plain scalar where that reads back as the same string and `quoting` keeps no
+ * quote, and quoted as `quoted` says otherwise.
+ */
+function scalar(text: string, key: boolean, quoting?: Quoting): string {
+  return !quoting?.kept && isPlain(text, key) ? text : quoted(text, quoting?.mark, key);
 }
 
 /**
- * A string that has to be quoted, between the quotes the file wrote it between: single quotes
+ * A string that is quoted, between the quotes the file wrote it between: single quotes
  * where `style` says so and they can hold it, and double quotes otherwise. A single-quoted
  * scalar has no escapes, so a string holding a character YAML asks to be escaped, a line break
  * among them, is double-quoted whatever the file did.
