@@ -2223,6 +2223,42 @@ $defs:
       expect(fixed.components.callbacks.Done["{$request.body#/url}"]?.post.requestBody).toEqual(described);
     });
 
+    it("reads the query and additional operations and the media types under components of an OpenAPI 3.2 document", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+      const file = join(dir, "openapi.json");
+      const media = { schema: { type: "string", maxLength: 10 } };
+      const text = { content: { "text/plain": media } };
+      const referenced = { content: { "text/plain": { $ref: "#/components/mediaTypes/Note" } } };
+      await writeFile(
+        file,
+        JSON.stringify({
+          openapi: "3.2.0",
+          paths: { "/notes": { query: { requestBody: text }, additionalOperations: { COPY: { requestBody: referenced } } } },
+          components: { mediaTypes: { Note: media } },
+        }),
+      );
+      const lintRun = await cli(["--openapi", "-p", "anthropic", file]);
+      expect(lintRun.code).toBe(1);
+      expect(lintRun.stdout).toContain(
+        `${file}#/paths/~1notes/query/requestBody/content/text~1plain/schema  QUERY /notes request body, text/plain  (OpenAPI request body)`,
+      );
+      expect(lintRun.stdout).toContain(`${file}#/components/mediaTypes/Note/schema  Note media type  (OpenAPI media type)`);
+      // The COPY body is a reference to Note, which is reported once, on Note.
+      expect(lintRun.stdout).not.toContain("COPY");
+      expect(lintRun.stdout.match(/anthropic\/no-string-length/g)).toHaveLength(2);
+
+      const fixRun = await cli(["--openapi", "--fix", "-p", "anthropic", file]);
+      expect(fixRun.code).toBe(0);
+      const fixed = JSON.parse(fixRun.stdout) as {
+        paths: { "/notes": { query: unknown; additionalOperations: unknown } };
+        components: { mediaTypes: unknown };
+      };
+      const described = { schema: { type: "string", description: "Must be at most 10 characters long." } };
+      expect(fixed.paths["/notes"].query).toEqual({ requestBody: { content: { "text/plain": described } } });
+      expect(fixed.paths["/notes"].additionalOperations).toEqual({ COPY: { requestBody: referenced } });
+      expect(fixed.components.mediaTypes).toEqual({ Note: described });
+    });
+
     it("rewrites the schemas declared under paths of a YAML document in place, its comments and nullable kept", async () => {
       const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
       const file = join(dir, "openapi.yaml");

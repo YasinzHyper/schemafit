@@ -112,10 +112,12 @@ belongs to. A component's root is not wrapped in an object for openai/root-objec
 because every reference to it would change meaning with it.
 The schemas of the request bodies and responses of each operation are checked
 too, under paths, in callbacks, and under webhooks, and the ones kept under
-components.requestBodies, responses, callbacks, and pathItems, each named for
-where it is used ("POST /pets request body, application/json", "GET /pets 200
-response, application/json") and bundled the same way. One that is only a
-"$ref" to a component is left to that component's report. The schemas of
+components.requestBodies, responses, callbacks, pathItems, and mediaTypes, each
+named for where it is used ("POST /pets request body, application/json", "GET
+/pets 200 response, application/json") and bundled the same way. The query
+operation and additionalOperations of OpenAPI 3.2 are read like any other
+("COPY /pets request body, application/json"). One that is only a "$ref" to a
+component is left to that component's report. The schemas of
 parameters and headers are not read. With --fix,
 each of these schemas is rewritten and put back where it was declared, without
 the copies, and its root is not wrapped in an object either, since the request

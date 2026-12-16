@@ -276,8 +276,11 @@ function wholeComponent(ref: string | null): boolean {
   return ref !== null && referencedName(ref) !== undefined && !ref.slice(COMPONENT_REF.length).includes("/");
 }
 
-/** The fields of a Path Item Object that hold an Operation Object, in the order the specification lists them. */
-const OPERATIONS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
+/**
+ * The fields of a Path Item Object that hold an Operation Object, in the order the specification
+ * lists them. OpenAPI 3.2 adds `query`, for the QUERY method, after `trace`.
+ */
+const OPERATIONS = ["get", "put", "post", "delete", "options", "head", "patch", "trace", "query"] as const;
 
 /** A schema an OpenAPI document declares inline, in a request body or a response, before it is bundled. */
 interface InlineSchema {
@@ -288,6 +291,16 @@ interface InlineSchema {
 }
 
 /**
+ * The `schema` of one Media Type Object, unless a Reference Object stands in its place, which
+ * OpenAPI 3.2 allows: it names one under `components.mediaTypes`, which is read there, and any
+ * field beside its `$ref` "SHALL be ignored".
+ */
+function mediaTypeSchemas(media: unknown, keys: readonly string[], name: string, wrapper: string): InlineSchema[] {
+  if (!isJsonSchema(media) || "$ref" in media || !isJsonSchema(media.schema)) return [];
+  return [{ schema: media.schema, keys: [...keys, "schema"], name, wrapper }];
+}
+
+/**
  * The schema of each Media Type Object of a `content` map, named after its media type. A
  * Reference Object in place of the object that holds the map is no inline declaration, and is
  * skipped by the caller.
@@ -295,16 +308,7 @@ interface InlineSchema {
 function contentSchemas(content: unknown, keys: readonly string[], name: string, wrapper: string): InlineSchema[] {
   if (!isJsonSchema(content)) return [];
   return Object.entries(content).flatMap(([mediaType, media]) =>
-    isJsonSchema(media) && isJsonSchema(media.schema)
-      ? [
-          {
-            schema: media.schema,
-            keys: [...keys, "content", mediaType, "schema"],
-            name: `${name}, ${mediaType}`,
-            wrapper,
-          },
-        ]
-      : [],
+    mediaTypeSchemas(media, [...keys, "content", mediaType], `${name}, ${mediaType}`, wrapper),
   );
 }
 
@@ -353,14 +357,20 @@ function operationSchemas(operation: JsonSchema, keys: readonly string[], scope:
  * method and `where`, after `prefix`: `POST /pets` for a path, `POST webhook newPet` for a webhook.
  * Only the fields that hold an operation are read; a path item that is only a `$ref` declares
  * nothing of its own.
+ *
+ * The operations of OpenAPI 3.2's `additionalOperations` map come after the fixed fields. Its key
+ * is "the HTTP method with the same capitalization that is to be sent in the request", so an
+ * operation there is named by its key as written: `COPY /pets`.
  */
 function pathItemSchemas(item: unknown, keys: readonly string[], where: string, prefix = ""): InlineSchema[] {
   if (!isJsonSchema(item)) return [];
-  return OPERATIONS.flatMap((method) => {
-    const operation = item[method];
-    if (!isJsonSchema(operation)) return [];
-    return operationSchemas(operation, [...keys, method], `${prefix}${method.toUpperCase()} ${where}`);
-  });
+  const fixed: [string[], string, unknown][] = OPERATIONS.map((method) => [[method], method.toUpperCase(), item[method]]);
+  const additional: [string[], string, unknown][] = isJsonSchema(item.additionalOperations)
+    ? Object.entries(item.additionalOperations).map(([method, operation]) => [["additionalOperations", method], method, operation])
+    : [];
+  return [...fixed, ...additional].flatMap(([at, method, operation]) =>
+    isJsonSchema(operation) ? operationSchemas(operation, [...keys, ...at], `${prefix}${method} ${where}`) : [],
+  );
 }
 
 /**
@@ -385,7 +395,9 @@ function componentsOf(document: JsonSchema, field: string): [string, unknown][] 
  * Every request body and response an OpenAPI document declares inline, in the order the
  * document's fields are listed: the operations under `paths`, the `webhooks` of OpenAPI 3.1, and
  * the `requestBodies`, `responses`, `callbacks`, and `pathItems` kept under `components`, which a
- * Reference Object elsewhere in the document points at.
+ * Reference Object elsewhere in the document points at, and last the Media Type Objects OpenAPI
+ * 3.2 keeps under `components.mediaTypes`, the content of a request body or response that is
+ * declared once and referenced from each `content` map that uses it.
  */
 function inlineSchemas(document: JsonSchema): InlineSchema[] {
   const found: InlineSchema[] = [];
@@ -411,6 +423,9 @@ function inlineSchemas(document: JsonSchema): InlineSchema[] {
   for (const [name, item] of componentsOf(document, "pathItems")) {
     found.push(...pathItemSchemas(item, ["components", "pathItems", name], `path item ${name}`));
   }
+  for (const [name, media] of componentsOf(document, "mediaTypes")) {
+    found.push(...mediaTypeSchemas(media, ["components", "mediaTypes", name], `${name} media type`, "OpenAPI media type"));
+  }
   return found;
 }
 
@@ -418,17 +433,18 @@ function inlineSchemas(document: JsonSchema): InlineSchema[] {
  * Every schema an OpenAPI document declares inline, in a request body or a response: the `schema`
  * of each media type of the request body and responses of an operation under `paths`, of an
  * operation of one of its `callbacks`, and of an operation of a `webhooks` entry, and of each
- * request body, response, callback, and path item kept under `components`. Each is returned as it
- * would be sent on its own, with the components it references bundled under `$defs` the way
- * `openApiSchemas` bundles a component's. The name says where the schema is used, such as `POST
- * /pets request body, application/json`. In an OpenAPI 3.0 document, `nullable: true` is read as
- * the `type` array it means, in the schema and in the components bundled into it alike: see
- * `nullAsType`.
+ * request body, response, callback, path item, and media type kept under `components`. The
+ * operations of a path item include OpenAPI 3.2's `query` and those of its `additionalOperations`.
+ * Each is returned as it would be sent on its own, with the components it references bundled under
+ * `$defs` the way `openApiSchemas` bundles a component's. The name says where the schema is used,
+ * such as `POST /pets request body, application/json`. In an OpenAPI 3.0 document, `nullable:
+ * true` is read as the `type` array it means, in the schema and in the components bundled into it
+ * alike: see `nullAsType`.
  *
  * A schema that is only a `$ref` to a component is left out, since the component is checked
- * under its own name, and so is a Reference Object in place of a request body, response, or
- * callback, which names a declaration under `components` rather than making one. The schemas of
- * parameters and headers are left out too: see `operationSchemas`.
+ * under its own name, and so is a Reference Object in place of a request body, response,
+ * callback, or media type, which names a declaration under `components` rather than making one.
+ * The schemas of parameters and headers are left out too: see `operationSchemas`.
  */
 export function openApiInlineSchemas(document: unknown): OpenApiSchema[] {
   if (!isJsonSchema(document)) return [];
