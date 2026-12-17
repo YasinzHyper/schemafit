@@ -347,6 +347,7 @@ tags: []
       quotes: [],
       preferredQuote: '"',
       quotesEvery: { keys: false, strings: false },
+      tight: false,
     });
     expect(stringifyYaml(value, comments)).toBe(stringifyYaml(value, comments, [], { indentSequences: true }));
   });
@@ -519,6 +520,59 @@ anyOf:
     const text = "{type: object, properties: {id: {type: string}}, required: [id]}\n";
     const { value, layout } = readYaml(text);
     expect(stringifyYaml(value, [], [], layout)).toBe(text);
+  });
+
+  it("keeps a document the file wrote as one flow collection on its line however long a fix makes it, where it used to go into block style", () => {
+    const { value, layout } = readYaml("{type: object, properties: {id: {type: string}}, required: [id]}\n");
+    const fixed = {
+      ...(value as object),
+      properties: { id: { type: "string", description: "Must be a UUID, such as 123e4567-e89b-12d3-a456-426614174000." } },
+      additionalProperties: false,
+    };
+    const written = stringifyYaml(fixed, [], [], layout);
+    expect(written).toBe(
+      '{type: object, properties: {id: {type: string, description: "Must be a UUID, such as 123e4567-e89b-12d3-a456-426614174000."}}, required: [id], additionalProperties: false}\n',
+    );
+    expect(written.length).toBeGreaterThan(80);
+    // A list of tools too.
+    const tools = readYaml("[{name: get_weather, parameters: {type: object}}]\n");
+    const lengthened = [{ name: "get_weather", parameters: { type: "object", properties: {}, required: [], additionalProperties: false } }];
+    expect(stringifyYaml(lengthened, [], [], tools.layout)).toBe(
+      "[{name: get_weather, parameters: {type: object, properties: {}, required: [], additionalProperties: false}}]\n",
+    );
+    // A document the file wrote in block style stays in block style.
+    expect(stringifyYaml(fixed)).toMatch(/^type: object\nproperties:\n {2}id:\n/);
+  });
+
+  it("writes minified JSON saved as YAML back as minified JSON, with no space after a comma or a colon it adds", () => {
+    const text = '{"type":"object","properties":{"link":{"type":"string","format":"uri"}},"required":[]}\n';
+    const { value, layout } = readYaml(text);
+    expect(stringifyYaml(value, [], [], layout)).toBe(text);
+    const fixed = {
+      type: "object",
+      properties: { link: { type: ["string", "null"], description: "Must be an absolute URI, such as https://example.com/a." } },
+      required: ["link"],
+      additionalProperties: false,
+    };
+    const written = stringifyYaml(fixed, [], [], layout);
+    // The space inside the description is the string's own.
+    expect(written).toBe(`${JSON.stringify(fixed)}\n`);
+    expect(JSON.parse(written)).toEqual(fixed);
+  });
+
+  it("keeps the colons of JSON spread over lines with none after them, and spaces the colon after a plain key in such a file", () => {
+    // What json.dumps(schema, indent=2, separators=(",", ":")) writes.
+    const { value, layout } = readYaml('{\n  "type":"object",\n  "required":["id"]\n}\n');
+    expect(stringifyYaml({ ...(value as object), required: ["id", "name"], additionalProperties: false }, [], [], layout)).toBe(
+      '{\n  "type":"object",\n  "required":["id","name"],\n  "additionalProperties":false\n}\n',
+    );
+    // A plain key would run on through a colon with no space after it, so `{type:string}` would be the one key `type:string`.
+    const plain = readYaml('items: {"type":"string"}\n');
+    expect(plain.layout.tight).toBe(true);
+    const written = stringifyYaml({ items: { type: "string", enum: ["a", "b"] } }, [], [], plain.layout);
+    // The file quotes every string, and not every key.
+    expect(written).toBe('items: {"type":"string",enum: ["a","b"]}\n');
+    expect(parseYaml(written)).toEqual({ items: { type: "string", enum: ["a", "b"] } });
   });
 
   it("writes a flow collection in block style where a comment belongs to an entry inside it", () => {
