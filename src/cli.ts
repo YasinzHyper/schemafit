@@ -72,11 +72,13 @@ a notification names its method, and a batch names each of its messages.
 A file argument may be a pattern, which schemafit expands itself, so a quoted
 "schemas/**/*.json" and the *.json that cmd.exe and PowerShell pass through as
 written both name every file they match: * and ? within one directory name, [abc]
-for one character of a set, ** for any number of directories, and {a,b} for each of
-its alternatives in turn, so "{tools,schemas}/*.json" reads both directories. A name
-that starts with a dot is matched only by a pattern that starts with one too, a path
-that exists is read as that path even when its name holds a * or a [, and a pattern
-that matches no file is an error, as is each alternative of {a,b} that matches none.
+for one character of a set, ** for any number of directories, {a,b} for each of its
+alternatives in turn, so "{tools,schemas}/*.json" reads both directories, and {1..3}
+for each term of a sequence, as bash writes them, so "tool{01..10}.json" reads ten
+files. A name that starts with a dot is matched only by a pattern that starts with
+one too, a path that exists is read as that path even when its name holds a * or
+a [, and a pattern that matches no file is an error, as is each alternative of
+{a,b} and each term of {1..3} that matches none.
 
 A file whose name ends in .yaml or .yml is read as YAML, and stdin is read as
 JSON first and as YAML if that is not what it holds. Any of the above may be

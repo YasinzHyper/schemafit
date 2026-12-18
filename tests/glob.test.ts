@@ -63,7 +63,7 @@ describe("expandBraces", () => {
     expect(expandBraces("{{a,b}")).toEqual(["{a", "{b"]);
     expect(expandBraces("{a,{b}}")).toEqual(["a", "{b}"]);
     expect(expandBraces("{a,b}}")).toEqual(["a}", "b}"]);
-    expect(expandBraces("{1..3}.json")).toEqual(["{1..3}.json"]);
+    expect(expandBraces("{1..a}.json")).toEqual(["{1..a}.json"]);
   });
 
   it("keeps an escaped brace or comma out of a group, except on Windows", () => {
@@ -77,6 +77,81 @@ describe("expandBraces", () => {
     expect(isGlob("{a,b}.json")).toBe(true);
     expect(isGlob("{a}.json")).toBe(false);
     expect(isGlob("{a,b.json")).toBe(false);
+  });
+});
+
+// Each expected expansion here is what bash 5.2 prints for the same pattern with `printf '%s\n'`.
+describe("expandBraces with a sequence expression", () => {
+  it("expands a sequence of integers into each term, up or down", () => {
+    expect(expandBraces("tool{1..3}.json")).toEqual(["tool1.json", "tool2.json", "tool3.json"]);
+    expect(expandBraces("{3..1}")).toEqual(["3", "2", "1"]);
+    expect(expandBraces("{-1..2}")).toEqual(["-1", "0", "1", "2"]);
+    expect(expandBraces("{+1..3}")).toEqual(["1", "2", "3"]);
+    expect(expandBraces("{5..5}")).toEqual(["5"]);
+  });
+
+  it("steps by the size of the increment, in the direction from x to y, and by 1 for an increment of 0", () => {
+    expect(expandBraces("{1..10..3}")).toEqual(["1", "4", "7", "10"]);
+    expect(expandBraces("{1..10..-3}")).toEqual(["1", "4", "7", "10"]);
+    expect(expandBraces("{10..1..3}")).toEqual(["10", "7", "4", "1"]);
+    expect(expandBraces("{1..3..0}")).toEqual(["1", "2", "3"]);
+    expect(expandBraces("{1..9..100}")).toEqual(["1"]);
+  });
+
+  it("pads every term with zeros to the longer bound where either begins with a zero", () => {
+    expect(expandBraces("{01..10}")).toEqual(["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"]);
+    expect(expandBraces("{1..010..3}")).toEqual(["001", "004", "007", "010"]);
+    expect(expandBraces("{100..098}")).toEqual(["100", "099", "098"]);
+    expect(expandBraces("{-01..2}")).toEqual(["-01", "000", "001", "002"]);
+    expect(expandBraces("{-10..-08}")).toEqual(["-10", "-09", "-08"]);
+    expect(expandBraces("{0..2}")).toEqual(["0", "1", "2"]);
+    expect(expandBraces("{-0..2}")).toEqual(["0", "1", "2"]);
+    expect(expandBraces("{1..10..03}")).toEqual(["1", "4", "7", "10"]);
+  });
+
+  it("expands a sequence of letters through the characters between them", () => {
+    expect(expandBraces("{a..e}")).toEqual(["a", "b", "c", "d", "e"]);
+    expect(expandBraces("{e..a..2}")).toEqual(["e", "c", "a"]);
+    // Bash prints the lone backslash as an empty word, which its quote removal leaves of it.
+    expect(expandBraces("{Y..b}")).toEqual(["Y", "Z", "[", "\\", "]", "^", "_", "`", "a", "b"]);
+  });
+
+  it("combines with the other groups of a pattern, and inside them", () => {
+    expect(expandBraces("v{1..2}/*.{json,yaml}")).toEqual(["v1/*.json", "v1/*.yaml", "v2/*.json", "v2/*.yaml"]);
+    expect(expandBraces("{x,{1..3}}")).toEqual(["x", "1", "2", "3"]);
+    expect(expandBraces("{{1..3}}")).toEqual(["{1}", "{2}", "{3}"]);
+    expect(expandBraces("{1..2}}")).toEqual(["1}", "2}"]);
+  });
+
+  it("leaves a group as it was where it holds no sequence bash would expand", () => {
+    expect(expandBraces("{a..1}")).toEqual(["{a..1}"]);
+    expect(expandBraces("{aa..c}")).toEqual(["{aa..c}"]);
+    expect(expandBraces("{1.5..3}")).toEqual(["{1.5..3}"]);
+    expect(expandBraces("{1..3..}")).toEqual(["{1..3..}"]);
+    expect(expandBraces("{1...3}")).toEqual(["{1...3}"]);
+    expect(expandBraces("{1..3..1..2}")).toEqual(["{1..3..1..2}"]);
+    expect(expandBraces("{!..#}")).toEqual(["{!..#}"]);
+    // A comma makes the group a list of alternatives, and "1..3" is one of them.
+    expect(expandBraces("{1..3,5}")).toEqual(["1..3", "5"]);
+  });
+
+  it("leaves a sequence whose integers bash cannot hold as it was", () => {
+    expect(expandBraces("{9223372036854775806..9223372036854775807}")).toEqual(["9223372036854775806", "9223372036854775807"]);
+    expect(expandBraces("{9223372036854775807..9223372036854775808}")).toEqual(["{9223372036854775807..9223372036854775808}"]);
+    expect(expandBraces("{-9223372036854775809..1}")).toEqual(["{-9223372036854775809..1}"]);
+    expect(expandBraces("{1..3..99999999999999999999}")).toEqual(["{1..3..99999999999999999999}"]);
+  });
+
+  it("leaves a sequence with an escaped brace or dot as it was, and expands one after a \\ on Windows, where it escapes nothing", () => {
+    expect(expandBraces("{1\\..3}", { windows: false })).toEqual(["{1\\..3}"]);
+    expect(expandBraces("x\\{1..2}", { windows: false })).toEqual(["x\\{1..2}"]);
+    expect(expandBraces("x\\{1..2}", { windows: true })).toEqual(["x\\1", "x\\2"]);
+  });
+
+  it("makes a pattern of a path that holds a sequence, even one of a single term", () => {
+    expect(isGlob("tool{1..3}.json")).toBe(true);
+    expect(isGlob("tool{5..5}.json")).toBe(true);
+    expect(isGlob("tool{1..a}.json")).toBe(false);
   });
 });
 
@@ -185,6 +260,13 @@ describe("expandGlob", () => {
 
   it.skipIf(process.platform === "win32")("drops the escapes of a path a brace expansion spells", async () => {
     expect(await expandGlob("{a,b\\}c}.json")).toEqual(["a.json", "b}c.json"]);
+    expect(await expandGlob("b\\}{1..1}.json")).toEqual(["b}1.json"]);
+  });
+
+  it("matches each term of a sequence in turn", async () => {
+    expect(under(await expandGlob(`${root}/tool{1..2}.json`))).toEqual(["tool1.json", "tool2.json"]);
+    expect(under(await expandGlob(`${root}/tool{10..1..9}.*`))).toEqual(["tool10.json", "tool1.json"]);
+    expect(under(await expandGlob(`${root}/{a..c}.*`))).toEqual(["a.json", "b.json", "c.yaml"]);
   });
 
   it("keeps the text in front of the first wildcard as it was written", async () => {

@@ -591,6 +591,29 @@ describe("cli", () => {
     expect(stderr).toContain(`No file matches ${dir}/tool/*.json, which ${dir}/{tools,tool}/*.json expands to.`);
   });
 
+  it("expands a sequence expression into a pattern per term", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await writeFile(join(dir, "tool01.json"), '{"type":"object","properties":{},"additionalProperties":false}');
+    await writeFile(join(dir, "tool02.json"), '{"type":"object","properties":{}}');
+    await writeFile(join(dir, "tool03.json"), '{"type":"object","properties":{}}');
+
+    const { code, stdout } = await cli(["-p", "openai", "-f", "json", `${dir}/tool{01..02}.json`]);
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout).files.map((file: { file: string }) => file.file)).toEqual([
+      `${dir}/tool01.json`,
+      `${dir}/tool02.json`,
+    ]);
+  });
+
+  it("fails on a term of a sequence expression that matches no file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await mkdir(join(dir, "v1"));
+    await writeFile(join(dir, "v1", "a.json"), "{}");
+    const { code, stderr } = await cli([`${dir}/v{1..2}/*.json`]);
+    expect(code).toBe(2);
+    expect(stderr).toContain(`No file matches ${dir}/v2/*.json, which ${dir}/v{1..2}/*.json expands to.`);
+  });
+
   it("--fix --write rewrites every file a pattern matches", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     await mkdir(join(dir, "tools"));

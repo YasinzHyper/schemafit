@@ -8,7 +8,8 @@ import type { Dirent } from "node:fs";
  * segment, `[abc]` / `[a-z]` / `[!a]` for one character, and `**` as a segment of its own for
  * any number of directories. A name that starts with `.` is matched only by a segment that
  * starts with `.` too, as in a shell. Braces come first, as in bash and zsh: `{a,b}` stands
- * for each of its comma-separated alternatives in turn, and each one is then matched on its own.
+ * for each of its comma-separated alternatives in turn, and `{1..3}` for each term of its
+ * sequence, and each one is then matched on its own.
  */
 export interface GlobOptions {
   /**
@@ -24,16 +25,25 @@ export interface GlobOptions {
  */
 export function isGlob(pattern: string, options: GlobOptions = {}): boolean {
   const windows = isWindows(options);
-  return expandBraces(pattern, options).length > 1 || hasWildcards(pattern, windows);
+  return expandsBraces(pattern, expandBraces(pattern, options)) || hasWildcards(pattern, windows);
+}
+
+/**
+ * Whether brace expansion turned `pattern` into `alternatives`, rather than leaving it as it was:
+ * a sequence of one term (`{5..5}`) is expanded too, into the one pattern it spells.
+ */
+function expandsBraces(pattern: string, alternatives: readonly string[]): boolean {
+  return alternatives.length !== 1 || alternatives[0] !== pattern;
 }
 
 /**
  * The patterns `pattern` stands for once its brace expressions are expanded, in the order bash
  * writes them: `{a,b}{1,2}` is `a1`, `a2`, `b1`, `b2`, and a group may hold another, so
- * `{a,b{c,d}}` is `a`, `bc`, `bd`. A brace with no comma inside its group, or one that never
- * closes, is a literal character, and outside Windows `\` keeps the brace or comma after it
- * from being read as part of a group. Escapes are left in place for the matching that follows.
- * Sequence expressions (`{1..3}`) are not expanded.
+ * `{a,b{c,d}}` is `a`, `bc`, `bd`. A group with no comma in it stands for the terms of the
+ * sequence expression it holds, as `sequenceTerms` writes them, so `tool{1..3}` is `tool1`,
+ * `tool2`, `tool3`. A brace whose group holds neither, or one that never closes, is a literal
+ * character, and outside Windows `\` keeps the brace, comma, or dot after it from being read as
+ * part of a group. Escapes are left in place for the matching that follows.
  */
 export function expandBraces(pattern: string, options: GlobOptions = {}): string[] {
   const windows = isWindows(options);
@@ -56,7 +66,8 @@ export function expandBraces(pattern: string, options: GlobOptions = {}): string
 
 /**
  * The alternatives of the group opened at `start` and where it closes, or nothing when the
- * brace there is a literal one: it never closes, or no comma separates alternatives in it.
+ * brace there is a literal one: it never closes, or neither a comma separates alternatives in
+ * it nor does it hold a sequence expression.
  */
 function braceGroup(pattern: string, start: number, windows: boolean): { parts: string[]; end: number } | undefined {
   const commas: number[] = [];
@@ -67,12 +78,71 @@ function braceGroup(pattern: string, start: number, windows: boolean): { parts: 
     else if (char === "{") depth++;
     else if (char === "," && depth === 1) commas.push(i);
     else if (char === "}" && --depth === 0) {
-      if (commas.length === 0) return undefined;
+      if (commas.length === 0) {
+        const terms = sequenceTerms(pattern.slice(start + 1, i));
+        return terms === undefined ? undefined : { parts: terms, end: i };
+      }
       const bounds = [start, ...commas, i];
       return { parts: bounds.slice(1).map((bound, k) => pattern.slice(bounds[k]! + 1, bound)), end: i };
     }
   }
   return undefined;
+}
+
+/** What bash reads a sequence expression's terms in: `intmax_t`, a 64-bit integer. */
+const INTMAX_MIN = -(2n ** 63n);
+const INTMAX_MAX = 2n ** 63n - 1n;
+
+const INTEGER_SEQUENCE = /^([+-]?\d+)\.\.([+-]?\d+)(?:\.\.([+-]?\d+))?$/;
+const LETTER_SEQUENCE = /^([A-Za-z])\.\.([A-Za-z])(?:\.\.([+-]?\d+))?$/;
+
+/**
+ * The terms of the sequence expression `body` is, the text between a group's braces, or nothing
+ * when it is none. The bash manual's "Brace Expansion" section defines one as `x..y[..incr]`,
+ * "where x and y are either integers or letters, and incr, an optional increment, is an integer",
+ * both of the same type. It runs from x to y inclusive, in whichever direction leads there, by the
+ * increment, 1 by default; bash reads the increment's size alone, and one of 0 as 1. "If either x
+ * or y begins with a zero, each generated term will contain the same number of digits": bash pads
+ * each term with zeros to the longer of the two as written, sign included, as `printf("%0*d")`
+ * does, so `{01..10}` is `01` to `10` and `{-01..2}` is `-01`, `000`, `001`, `002`. Letters run
+ * through the characters between them in the C locale, so `{Y..b}` takes in `[`, `\`, and `]`,
+ * which the matching then reads as it would have read them written out, as bash's filename
+ * expansion does. An integer bash cannot hold makes no sequence, and the group is left as it was.
+ */
+function sequenceTerms(body: string): string[] | undefined {
+  const integers = INTEGER_SEQUENCE.exec(body);
+  const letters = integers === null ? LETTER_SEQUENCE.exec(body) : null;
+  const [, from, to, by] = integers ?? letters ?? [];
+  if (from === undefined || to === undefined) return undefined;
+  const size = by === undefined ? 1n : magnitude(BigInt(by));
+  if (size > INTMAX_MAX) return undefined;
+  const step = size === 0n ? 1n : size;
+  if (letters !== null) {
+    return range(BigInt(from.charCodeAt(0)), BigInt(to.charCodeAt(0)), step).map((code) => String.fromCharCode(Number(code)));
+  }
+  const [first, last] = [BigInt(from), BigInt(to)];
+  if ([first, last].some((bound) => bound < INTMAX_MIN || bound > INTMAX_MAX)) return undefined;
+  const width = [from, to].some(zeroPadded) ? Math.max(from.length, to.length) : 0;
+  return range(first, last, step).map((term) => padded(term, width));
+}
+
+/** Every value from `first` to `last` inclusive, `step` apart, in the direction that leads there. */
+function range(first: bigint, last: bigint, step: bigint): bigint[] {
+  const terms: bigint[] = [];
+  if (first <= last) for (let term = first; term <= last; term += step) terms.push(term);
+  else for (let term = first; term >= last; term -= step) terms.push(term);
+  return terms;
+}
+
+const magnitude = (value: bigint): bigint => (value < 0n ? -value : value);
+
+/** Whether an integer of a sequence expression, as written, begins with a zero that pads it. */
+const zeroPadded = (written: string): boolean => /^-?0\d/.test(written);
+
+/** `term` padded with zeros to `width` characters, a minus sign included, as `printf("%0*d")` pads it. */
+function padded(term: bigint, width: number): string {
+  const digits = magnitude(term).toString();
+  return term < 0n ? `-${digits.padStart(width - 1, "0")}` : digits.padStart(width, "0");
 }
 
 /** One alternative of a pattern and the files it names. */
@@ -94,7 +164,7 @@ export async function expandPattern(pattern: string, options: GlobOptions = {}):
   for (const alternative of alternatives) {
     // A pattern that had no braces is returned exactly as written, which is what it always was;
     // an alternative brace expansion produced loses the escapes the expansion left in it.
-    const literal = alternatives.length === 1 ? alternative : unescape(alternative, windows);
+    const literal = expandsBraces(pattern, alternatives) ? unescape(alternative, windows) : alternative;
     const matches = hasWildcards(alternative, windows) ? await matchGlob(alternative, windows) : [literal];
     expansions.push({ pattern: alternative, matches });
   }
