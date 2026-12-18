@@ -8,7 +8,9 @@
  * fits on its line in flow style (`type: [string, "null"]`) unless the file wrote it one item
  * to a line, or writes every collection in block style, a flow mapping or a flow sequence that
  * holds one (`items: {type: string}`) on its line where the file wrote it on one and it still
- * fits there, spaced inside its brackets as the file spaced it, a flow collection the file
+ * fits there, spaced inside its brackets as the file spaced it, a document the file wrote as one
+ * flow collection on one line on that line however long it grows, with no space after a comma
+ * or a colon in a file that writes none, as minified JSON does, a flow collection the file
  * spread one entry to a line, as Prettier breaks one that outgrew its line, spread the same way,
  * and one that outgrows its line below its key and then spread, where the file does that to its
  * own, a flow collection the file wrapped over lines, as PyYAML wraps one past 80 columns,
@@ -173,6 +175,8 @@ interface Layout {
   preferredQuote: Quote;
   /** Whether the file quotes every key it holds, and every string, so one it did not hold is quoted too. */
   quotesEvery: YamlLayout["quotesEvery"];
+  /** Whether the file writes no space after the commas of its flow collections and the colons after their keys. */
+  tight: boolean;
 }
 
 type Quote = YamlQuote["style"];
@@ -238,6 +242,7 @@ export function stringifyYaml(
     keyQuotes: new Map((layout.quotes ?? []).filter(({ key }) => key).map(({ pointer, style }) => [pointer, style])),
     preferredQuote: layout.preferredQuote ?? '"',
     quotesEvery: layout.quotesEvery ?? { keys: false, strings: false },
+    tight: layout.tight ?? false,
   };
   const end: string[] = [];
   for (const comment of comments) {
@@ -428,13 +433,17 @@ function isCollection(value: unknown): value is unknown[] | Record<string, unkno
 }
 
 /**
- * The document as the flow collection the file wrote it as, on its one line while it fits there,
- * spread one entry to a line as the file spread it, and wrapped over lines as the file wrapped
- * it, or undefined for a document the file wrote in block style, and for one that does not fit
- * on its line or would not read back.
+ * The document as the flow collection the file wrote it as: on its one line however long a fix
+ * makes it, spread one entry to a line as the file spread it, and wrapped over lines as the file
+ * wrapped it, or undefined for a document the file wrote in block style, and for one that would
+ * not read back. A file that is one line, such as minified JSON saved as `.yaml`, sets no width
+ * for that line to keep within, and block style would turn the JSON into YAML. One the file
+ * wrapped that no longer reads back wrapped goes on one line while that fits `flowWidth`.
  */
 function rootFlow(value: unknown, layout: Layout): string[] | undefined {
-  const { spread, wrap, padded = false } = layout.flows.get("") ?? {};
+  const record = layout.flows.get("");
+  if (record === undefined) return undefined;
+  const { spread, wrap, padded } = record;
   if (spread !== undefined && isCollection(value)) {
     const lines = spreadLines(value, "", 0, spread, layout);
     return readsBack(`${lines.join("\n")}\n`, value) ? lines : undefined;
@@ -443,8 +452,9 @@ function rootFlow(value: unknown, layout: Layout): string[] | undefined {
     const lines = wrapLines(value, "", "", 0, wrap, padded, layout);
     if (readsBack(`${lines.join("\n")}\n`, value)) return lines;
   }
-  const flow = layout.flows.has("") ? flowCollection(value, "", layout) : undefined;
-  return flow !== undefined && flow.length <= flowWidth("", layout) ? [flow] : undefined;
+  const flow = flowCollection(value, "", layout);
+  if (flow === undefined) return undefined;
+  return onOneLine(record) || flow.length <= flowWidth("", layout) ? [flow] : undefined;
 }
 
 /**
@@ -836,8 +846,9 @@ function flowEntry(
   layout: Layout,
 ): string[] {
   // A flow mapping's key runs to its first colon, so a key holding one is quoted.
-  const head = `${" ".repeat(column)}${key === undefined ? "" : `${flowScalar(key, key.includes(":"), quoteAt(pointer, layout, true))}:`}`;
-  const gap = key === undefined ? "" : " ";
+  const name = key === undefined ? "" : flowScalar(key, key.includes(":"), quoteAt(pointer, layout, true));
+  const head = `${" ".repeat(column)}${key === undefined ? "" : `${name}:`}`;
+  const gap = key === undefined || tightAfter(name, layout) ? "" : " ";
   if (!isCollection(value)) return [`${head}${gap}${flowNode(value, pointer, layout)}${comma}`];
   const record = layout.flows.get(pointer);
   // One the file spread stays where it opened, and any other goes below its key once it has to.
@@ -884,7 +895,7 @@ function flowNode(value: unknown, pointer: string, layout: Layout): string {
   const spaced = (open: string, entries: string[], close: string): string => {
     if (entries.length === 0) return `${open}${close}`;
     const pad = isPadded(value, pointer, layout) ? " " : "";
-    return `${open}${pad}${entries.join(", ")}${pad}${close}`;
+    return `${open}${pad}${entries.join(layout.tight ? "," : ", ")}${pad}${close}`;
   };
   if (Array.isArray(value)) {
     return spaced("[", value.map((item, index) => flowNode(item, joinPointer(pointer, index), layout)), "]");
@@ -893,7 +904,8 @@ function flowNode(value: unknown, pointer: string, layout: Layout): string {
     // A flow mapping's key runs to its first colon, so a key holding one is quoted.
     const entries = Object.entries(value).map(([key, item]) => {
       const at = joinPointer(pointer, key);
-      return `${flowScalar(key, key.includes(":"), quoteAt(at, layout, true))}: ${flowNode(item, at, layout)}`;
+      const name = flowScalar(key, key.includes(":"), quoteAt(at, layout, true));
+      return `${name}:${tightAfter(name, layout) ? "" : " "}${flowNode(item, at, layout)}`;
     });
     return spaced("{", entries, "}");
   }
@@ -906,6 +918,16 @@ function flowNode(value: unknown, pointer: string, layout: Layout): string {
  */
 function isPadded(value: unknown, pointer: string, layout: Layout): boolean {
   return layout.flows.get(pointer)?.padded ?? layout.padded[Array.isArray(value) ? "sequence" : "mapping"];
+}
+
+/**
+ * Whether the value after a flow mapping's key, written as `name`, follows its colon with no space
+ * between: in a file that writes them that way, after a quoted key, which YAML 1.2 lets a value
+ * follow adjacent "to ensure JSON compatibility" (section 7.4.2), and not after a plain one, which
+ * would run on through the colon to the value (`{a:1}` is the one key `a:1`).
+ */
+function tightAfter(name: string, layout: Layout): boolean {
+  return layout.tight && (name.startsWith('"') || name.startsWith("'"));
 }
 
 /**
