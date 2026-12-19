@@ -591,6 +591,55 @@ describe("cli", () => {
     expect(stderr).toContain(`No file matches ${dir}/tool/*.json, which ${dir}/{tools,tool}/*.json expands to.`);
   });
 
+  it("expands a sequence expression into a pattern per term", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await writeFile(join(dir, "tool01.json"), '{"type":"object","properties":{},"additionalProperties":false}');
+    await writeFile(join(dir, "tool02.json"), '{"type":"object","properties":{}}');
+    await writeFile(join(dir, "tool03.json"), '{"type":"object","properties":{}}');
+
+    const { code, stdout } = await cli(["-p", "openai", "-f", "json", `${dir}/tool{01..02}.json`]);
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout).files.map((file: { file: string }) => file.file)).toEqual([
+      `${dir}/tool01.json`,
+      `${dir}/tool02.json`,
+    ]);
+  });
+
+  it("fails on a term of a sequence expression that matches no file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await mkdir(join(dir, "v1"));
+    await writeFile(join(dir, "v1", "a.json"), "{}");
+    const { code, stderr } = await cli([`${dir}/v{1..2}/*.json`]);
+    expect(code).toBe(2);
+    expect(stderr).toContain(`No file matches ${dir}/v2/*.json, which ${dir}/v{1..2}/*.json expands to.`);
+  });
+
+  it("reads a path whose sequence bash leaves as text as that path", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await writeFile(join(dir, "tool{1..3000000000}.json"), '{"type":"object","properties":{},"additionalProperties":false}');
+    expect((await cli(["-p", "openai", `${dir}/tool{1..3000000000}.json`])).code).toBe(0);
+
+    const { code, stderr } = await cli(["-p", "openai", `${dir}/tool{0..9223372036854775807}.json`]);
+    expect(code).toBe(2);
+    expect(stderr).toContain(`Cannot read ${dir}/tool{0..9223372036854775807}.json: ENOENT`);
+  });
+
+  it("fails on a pattern that expands to more patterns than schemafit expands, naming it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const { code, stderr } = await cli(["-p", "openai", `${dir}/tool{1..150000000}.json`]);
+    expect(code).toBe(2);
+    expect(stderr).toBe(
+      `schemafit: ${dir}/tool{1..150000000}.json expands to 150000000 patterns; schemafit expands a pattern into at most 100000.\n` +
+        'Run "schemafit --help" for usage.\n',
+    );
+  });
+
+  it("reads a file named like a pattern that expands to too many patterns as that file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await writeFile(join(dir, "tool{1..150000000}.json"), '{"type":"object","properties":{},"additionalProperties":false}');
+    expect((await cli(["-p", "openai", `${dir}/tool{1..150000000}.json`])).code).toBe(0);
+  });
+
   it("--fix --write rewrites every file a pattern matches", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     await mkdir(join(dir, "tools"));
