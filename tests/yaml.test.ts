@@ -822,6 +822,7 @@ last: 1
       quotes: [],
       preferredQuote: '"',
       quotesEvery: { keys: false, strings: false },
+      tight: false,
     });
   });
 
@@ -845,6 +846,7 @@ last: 1
       quotes: [],
       preferredQuote: '"',
       quotesEvery: { keys: false, strings: false },
+      tight: false,
     });
   });
 
@@ -1112,6 +1114,22 @@ title: 'A title
     ["a file with no key and no string", "[1, true, null]\n", false, false],
   ])("tells whether every key and every string of %s is quoted", (_, text, keys, strings) => {
     expect(readYaml(text).layout.quotesEvery).toEqual({ keys, strings });
+  });
+
+  it.each([
+    ["minified JSON saved as YAML", '{"type":"object","required":["a","b"],"properties":{"a":{"type":"string"}}}\n', true],
+    // What json.dumps(schema, indent=2, separators=(",", ":")) writes: each comma ends its line.
+    ["JSON spread over lines with no space after its colons", '{\n  "type":"object",\n  "required":["a"]\n}\n', true],
+    ["a block mapping holding a flow collection written that way", 'type: [string,"null"]\n', true],
+    ["a JSON document saved as YAML", '{"type": "object", "required": ["a", "b"]}\n', false],
+    ["a file that writes a space after some of them", '{"type":"object", "required":["a"]}\n', false],
+    ["a file PyYAML wrote in flow style", "{type: object, required: [a, b]}\n", false],
+    // Neither a one-item list nor a comma that ends its line has a separator to go by.
+    ["a file whose only flow collection holds one item", 'required: ["a"]\n', false],
+    ["a file whose only commas end their lines", '[\n  "a",\n  "b"\n]\n', false],
+    ["a file with no flow collection", "type: object\nrequired:\n- a\n", false],
+  ])("tells whether %s writes no space after the commas and colons of its flow collections", (_, text, tight) => {
+    expect(readYaml(text).layout.tight).toBe(tight);
   });
 
   it.each([

@@ -1179,18 +1179,12 @@ additionalProperties: false
     // The header and the empty line below it used to move to the end of the file.
     expect(await readFile(file, "utf8")).toBe(`${head}, additionalProperties: false}\n`);
 
-    // A one-line array of tools, which the fix rewrites in block style, keeps it at the top too.
+    // A one-line array of tools keeps it at the top too, on the line the fix lengthens.
     await writeFile(file, "# The tools.\n[{type: function, name: f, parameters: {type: object, properties: {a: {type: string}}}}]\n");
     expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
-    expect(await readFile(file, "utf8")).toBe(`# The tools.
-- type: function
-  name: f
-  parameters:
-    type: object
-    properties: {a: {type: [string, "null"]}}
-    required: [a]
-    additionalProperties: false
-`);
+    expect(await readFile(file, "utf8")).toBe(
+      '# The tools.\n[{type: function, name: f, parameters: {type: object, properties: {a: {type: [string, "null"]}}, required: [a], additionalProperties: false}}]\n',
+    );
   });
 
   it("--fix --write wraps what a fix lengthened in a schema PyYAML wrote as one flow mapping, within the file's longest line", async () => {
@@ -1310,6 +1304,26 @@ $defs:
 }
 `);
     expect(() => JSON.parse(written)).not.toThrow();
+  });
+
+  it("--fix --write keeps minified JSON saved as .yaml minified JSON on its one line, where it used to rewrite it in block style", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    await writeFile(file, '{"type":"object","properties":{"title":{"type":"string"},"link":{"type":"string","format":"uri"}},"required":["title"]}\n');
+
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    const written = await readFile(file, "utf8");
+    expect(written).toBe(
+      '{"type":"object","properties":{"title":{"type":"string"},"link":{"type":["string","null"],"description":"Must be an absolute URI, such as https://example.com/a."}},"required":["title","link"],"additionalProperties":false}\n',
+    );
+    expect(`${JSON.stringify(JSON.parse(written))}\n`).toBe(written);
+
+    // The object openai/root-object wraps a root in goes on that line too.
+    await writeFile(file, '{"type":"array","items":{"type":"string"}}\n');
+    expect((await cli(["--fix", "-p", "openai", "--write", file])).code).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(
+      '{"type":"object","properties":{"result":{"type":"array","items":{"type":"string"}}},"required":["result"],"additionalProperties":false}\n',
+    );
   });
 
   it("--fix --write single-quotes the strings a fix adds to a file PyYAML wrote, as PyYAML would", async () => {

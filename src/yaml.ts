@@ -86,6 +86,11 @@ interface State {
    * spread over lines inside a flow collection, which a rewrite writes on those lines again.
    */
   held: Set<string>;
+  /**
+   * How many of the commas of flow collections and the colons after their keys read so far have
+   * something after them on their line, by whether a space comes first, as `YamlLayout.tight` counts them.
+   */
+  separators: { tight: number; spaced: number };
 }
 
 /** One line being read left to right, for the scalars and flow collections written on it. */
@@ -279,6 +284,14 @@ export interface YamlLayout {
    * False for a kind the document holds none of.
    */
   quotesEvery: { keys: boolean; strings: boolean };
+  /**
+   * Whether the document writes no space after the commas of its flow collections and the colons
+   * after their keys, as minified JSON saved as `.yaml` does (`{"type":"array","items":{"type":"string"}}`),
+   * so a rewrite writes the collections it puts on one line that way too rather than adding a space
+   * after every one. True only for a document where some comma or colon has something after it on
+   * its line and none of them a space. One at the end of its line says nothing.
+   */
+  tight: boolean;
 }
 
 /** A key or a string a YAML document writes between quotes. */
@@ -460,6 +473,7 @@ export function readYaml(text: string): {
     quotes: [],
     quoteVotes: { '"': 0, "'": 0 },
     held: new Set(),
+    separators: { tight: 0, spaced: 0 },
   };
   const value = parseDocument(state);
   const found = state.lines.flatMap(({ n, raw, text: content, comment, remark }) => {
@@ -486,6 +500,7 @@ export function readYaml(text: string): {
     quotes: state.quotes,
     preferredQuote: state.quoteVotes["'"] > state.quoteVotes['"'] ? "'" : '"',
     quotesEvery: quotesEvery(value, state.quotes),
+    tight: state.separators.tight > 0 && state.separators.spaced === 0,
   };
   return { value, comments: found.map(({ n }) => n), attached: attach(found, starts, state), blanks, layout };
 }
@@ -1451,6 +1466,7 @@ function parseFlowSequence(scanner: Scanner, at?: string, shape?: FlowShape): un
     scanner.pos += 1;
     if (char === "]") return items;
     if (char !== ",") throw flowError(scanner, '"," or "]"', "]", before);
+    noteSeparator(scanner);
     skipSeparation(scanner);
     // A trailing comma, which YAML allows and JSON does not.
     if (scanner.text[scanner.pos] === "]") {
@@ -1475,6 +1491,7 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     const start = startsLine(scanner) ? { line: from, column: from.indent } : undefined;
     const keyStart = scanner.pos;
     const key = parseFlowKey(scanner);
+    noteSeparator(scanner);
     if (Object.prototype.hasOwnProperty.call(mapping, key)) {
       throw new YamlError(scanner.line.n, `duplicate key ${JSON.stringify(key)}`);
     }
@@ -1493,6 +1510,7 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     scanner.pos += 1;
     if (char === "}") return mapping;
     if (char !== ",") throw flowError(scanner, '"," or "}"', "}", before);
+    noteSeparator(scanner);
     skipSeparation(scanner);
     if (scanner.text[scanner.pos] === "}") {
       closeShape(shape, scanner, true);
@@ -1527,6 +1545,18 @@ function parseFlowKey(scanner: Scanner): string {
     throw new YamlError(scanner.line.n, `the key ${JSON.stringify(scanner.text.slice(start, scanner.pos - 1).trim())} is not a string; quote it to use it as a property name`);
   }
   return key;
+}
+
+/**
+ * Counts the comma or the key's colon the scanner has just passed as `tight` or `spaced`, as
+ * `YamlLayout.tight` reads them, where something follows it on its line.
+ */
+function noteSeparator(scanner: Scanner): void {
+  const separators = scanner.more?.state.separators;
+  const next = scanner.text[scanner.pos];
+  if (separators === undefined || next === undefined) return;
+  if (next === " " || next === "\t") separators.spaced += 1;
+  else separators.tight += 1;
 }
 
 /**
