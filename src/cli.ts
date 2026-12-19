@@ -5,7 +5,8 @@ import { formatFixed, formatPretty, formatRules } from "./format/pretty.js";
 import type { FileReport, FixReport, SchemaSource } from "./format/pretty.js";
 import { lint, lintRequests, lintSchema, summarize } from "./lint.js";
 import { pointerMover, rewrappedRoot } from "./moves.js";
-import { expandPattern, isGlob } from "./glob.js";
+import { expandPattern, isGlob, TooManyAlternativesError } from "./glob.js";
+import type { GlobExpansion } from "./glob.js";
 import { fixOpenApi, openApiInlineSchemas, openApiSchemas, withoutCopiedFindings } from "./openapi.js";
 import { displayPointer, resolvePointer } from "./pointer.js";
 import { providers } from "./providers/index.js";
@@ -78,7 +79,8 @@ for each term of a sequence, as bash writes them, so "tool{01..10}.json" reads t
 files. A name that starts with a dot is matched only by a pattern that starts with
 one too, a path that exists is read as that path even when its name holds a * or
 a [, and a pattern that matches no file is an error, as is each alternative of
-{a,b} and each term of {1..3} that matches none.
+{a,b} and each term of {1..3} that matches none. A pattern expands into at most
+100000 patterns; one that stands for more is an error.
 
 A file whose name ends in .yaml or .yml is read as YAML, and stdin is read as
 JSON first and as YAML if that is not what it holds. Any of the above may be
@@ -178,7 +180,7 @@ async function expandFiles(args: readonly string[]): Promise<string[]> {
       files.push(arg);
       continue;
     }
-    for (const { pattern, matches } of await expandPattern(arg)) {
+    for (const { pattern, matches } of await expandArgument(arg)) {
       if (matches.length === 0) {
         throw new UsageError(pattern === arg ? `No file matches ${arg}.` : `No file matches ${pattern}, which ${arg} expands to.`);
       }
@@ -190,6 +192,16 @@ async function expandFiles(args: readonly string[]): Promise<string[]> {
     }
   }
   return files;
+}
+
+/** The patterns `arg` expands to, with one that stands for too many to expand reported as bad usage. */
+async function expandArgument(arg: string): Promise<GlobExpansion[]> {
+  try {
+    return await expandPattern(arg);
+  } catch (error) {
+    if (error instanceof TooManyAlternativesError) throw new UsageError(error.message);
+    throw error;
+  }
 }
 
 async function exists(path: string): Promise<boolean> {
