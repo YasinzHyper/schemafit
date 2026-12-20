@@ -341,17 +341,18 @@ Models: Structured output (JSON Schema)
 | --- | --- | --- |
 | [`gemini/undocumented-keyword`](#geminiundocumented-keyword) | warn | Validation keywords outside the documented JSON Schema subset. |
 | [`gemini/unenforced-constraint`](#geminiunenforced-constraint) | warn | Constraints the API strips instead of enforcing (minLength, maxLength, uniqueItems, ...). |
+| [`gemini/unenforced-composition`](#geminiunenforced-composition) | warn | Combining keywords the API ignores ("allOf", "anyOf" or "oneOf" beside "type") or weakens ("oneOf"). |
 | [`gemini/undocumented-format`](#geminiundocumented-format) | warn | String "format" values other than date-time, date, and time are undocumented. |
 
 ### gemini/undocumented-keyword
 
 Validation keywords outside the documented JSON Schema subset.
 
-> Gemini documents a supported subset and the constraints it strips (gemini/unenforced-constraint), but says nothing about these keywords, so everything here is a warning: the keyword may be ignored (the constraint silently does nothing) or the schema may be rejected.
+> Gemini documents a supported subset, the constraints it strips (gemini/unenforced-constraint), and the combining keywords it does not enforce (gemini/unenforced-composition), but says nothing about these keywords, so everything here is a warning: the keyword may be ignored (the constraint silently does nothing) or the schema may be rejected.
 
 - Severity: **warn**
 - Source: <https://ai.google.dev/gemini-api/docs/structured-output#json-schema-support>
-- Last verified: 2026-11-18
+- Last verified: 2026-12-20
 
 ### gemini/unenforced-constraint
 
@@ -362,7 +363,17 @@ Constraints the API strips instead of enforcing (minLength, maxLength, uniqueIte
 - Severity: **warn**
 - Fixable: **yes**, with `--fix`
 - Source: <https://ai.google.dev/gemini-api/docs/structured-output#limitations>
-- Last verified: 2026-11-18
+- Last verified: 2026-12-20
+
+### gemini/unenforced-composition
+
+Combining keywords the API ignores ("allOf", "anyOf" or "oneOf" beside "type") or weakens ("oneOf").
+
+> The docs say the API "ignores `allOf` during schema compilation and does not enforce it during generation" and "ignores `anyOf` and `oneOf` on any node that also sets a sibling `type`", and of "oneOf" that it "behaves like `anyOf`. The API does not enforce mutual exclusivity between branches." The schema is accepted each time, so this is a warning: the constraint silently does nothing. Only a sibling "type" is reported, because that is the sibling the docs name; a union beside "properties" alone is not. A "oneOf" beside a "type" is reported once, as ignored, since exclusivity is moot for a union the API does not enforce at all. A "oneOf" is reported whether or not its branches can overlap, which would take comparing them. No fix is attached. The API already treats a "oneOf" as an "anyOf", so renaming it would drop the exclusivity from the schema without changing what the API does, and merging an "allOf" or moving a "type" into each branch is left to be done by hand for now.
+
+- Severity: **warn**
+- Source: <https://ai.google.dev/gemini-api/docs/structured-output#combining-schemas>
+- Last verified: 2026-12-20
 
 ### gemini/undocumented-format
 
@@ -372,4 +383,4 @@ String "format" values other than date-time, date, and time are undocumented.
 
 - Severity: **warn**
 - Source: <https://ai.google.dev/gemini-api/docs/structured-output#json-schema-support>
-- Last verified: 2026-11-18
+- Last verified: 2026-12-20
