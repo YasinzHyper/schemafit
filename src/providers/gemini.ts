@@ -1,10 +1,11 @@
-import type { Provider, RuleMeta } from "../types.js";
+import type { Provider, Rule, RuleMeta } from "../types.js";
 import { allowedFormats, forbiddenKeywords, moveToDescription, optionalFix } from "./shared.js";
 
 const DOCS = "https://ai.google.dev/gemini-api/docs/structured-output";
 const SOURCE = `${DOCS}#json-schema-support`;
 const LIMITATIONS = `${DOCS}#limitations`;
-const VERIFIED = "2026-11-18";
+const COMBINING = `${DOCS}#combining-schemas`;
+const VERIFIED = "2026-12-20";
 
 /**
  * The constraints the docs list under "Unenforced constraints": the API strips them from the
@@ -24,7 +25,8 @@ const UNENFORCED_KEYWORDS = [
 /**
  * Validation keywords outside the documented subset, which is: type, title, description,
  * properties, required, additionalProperties, enum, format, minimum, maximum, items,
- * prefixItems, minItems, maxItems. The docs' examples also use anyOf and $ref.
+ * prefixItems, minItems, maxItems, and the combining keywords anyOf, oneOf, and allOf, whose
+ * limits gemini/unenforced-composition reports. The docs also use $ref and $defs.
  */
 const UNDOCUMENTED_KEYWORDS = [
   "pattern",
@@ -32,8 +34,6 @@ const UNDOCUMENTED_KEYWORDS = [
   "exclusiveMaximum",
   "multipleOf",
   "const",
-  "oneOf",
-  "allOf",
   "not",
   "if",
   "then",
@@ -46,12 +46,66 @@ const UNDOCUMENTED_KEYWORDS = [
   "unevaluatedItems",
 ];
 
+/** The union keywords the docs say the API ignores on any node that also sets a sibling `type`. */
+const UNION_KEYWORDS = ["anyOf", "oneOf"];
+
 function meta(
   name: string,
   rest: Omit<RuleMeta, "id" | "provider" | "source" | "verified"> & { source?: string },
 ): RuleMeta {
   return { id: `gemini/${name}`, provider: "gemini", source: SOURCE, verified: VERIFIED, ...rest };
 }
+
+const unenforcedComposition: Rule = {
+  ...meta("unenforced-composition", {
+    severity: "warn",
+    source: COMBINING,
+    summary: 'Combining keywords the API ignores ("allOf", "anyOf" or "oneOf" beside "type") or weakens ("oneOf").',
+    notes:
+      'The docs say the API "ignores `allOf` during schema compilation and does not enforce it during generation" ' +
+      'and "ignores `anyOf` and `oneOf` on any node that also sets a sibling `type`", and of "oneOf" that it ' +
+      '"behaves like `anyOf`. The API does not enforce mutual exclusivity between branches." The schema is ' +
+      "accepted each time, so this is a warning: the constraint silently does nothing. Only a sibling " +
+      '"type" is reported, because that is the sibling the docs name; a union beside "properties" alone is ' +
+      'not. A "oneOf" beside a "type" is reported once, as ignored, since exclusivity is moot for a union the ' +
+      'API does not enforce at all. A "oneOf" is reported whether or not its branches can overlap, which ' +
+      "would take comparing them. No fix is attached. The API already treats a \"oneOf\" as an \"anyOf\", so " +
+      "renaming it would drop the exclusivity from the schema without changing what the API does, and " +
+      'merging an "allOf" or moving a "type" into each branch is left to be done by hand for now.',
+  }),
+  check(ctx) {
+    for (const node of ctx.nodes) {
+      const { schema, path } = node;
+      if ("allOf" in schema) {
+        ctx.report({
+          path,
+          message: '"allOf" is ignored, so the API does not enforce it.',
+          hint: 'Merge the "allOf" schemas into this schema, or validate the value in your code.',
+        });
+      }
+      for (const keyword of UNION_KEYWORDS) {
+        if (!(keyword in schema)) continue;
+        if ("type" in schema) {
+          ctx.report({
+            path,
+            message: `"${keyword}" beside "type" is ignored, so the API does not enforce it.`,
+            hint:
+              `Move "type", and the keywords that describe it, into each branch so the "${keyword}" stands alone, ` +
+              "or validate the value in your code.",
+          });
+        } else if (keyword === "oneOf") {
+          ctx.report({
+            path,
+            message: '"oneOf" is treated as "anyOf"; the API does not enforce that only one branch matches.',
+            hint:
+              'Make the branches exclusive by construction, such as a property with a different "enum" value in ' +
+              "each, or check in your code that only one matches.",
+          });
+        }
+      }
+    }
+  },
+};
 
 export const gemini: Provider = {
   id: "gemini",
@@ -63,17 +117,15 @@ export const gemini: Provider = {
         severity: "warn",
         summary: "Validation keywords outside the documented JSON Schema subset.",
         notes:
-          "Gemini documents a supported subset and the constraints it strips (gemini/unenforced-constraint), but says " +
-          "nothing about these keywords, so everything here is a warning: the keyword may be ignored (the constraint " +
-          "silently does nothing) or the schema may be rejected.",
+          "Gemini documents a supported subset, the constraints it strips (gemini/unenforced-constraint), and the " +
+          "combining keywords it does not enforce (gemini/unenforced-composition), but says nothing about these " +
+          "keywords, so everything here is a warning: the keyword may be ignored (the constraint silently does " +
+          "nothing) or the schema may be rejected.",
       }),
       UNDOCUMENTED_KEYWORDS,
       (keyword) => ({
         message: `"${keyword}" is outside the documented subset; it may be ignored or rejected.`,
-        hint:
-          keyword === "oneOf"
-            ? 'Use "anyOf", which the docs demonstrate.'
-            : `State the constraint in "description" and validate the value in your code.`,
+        hint: `State the constraint in "description" and validate the value in your code.`,
       }),
     ),
     forbiddenKeywords(
@@ -97,6 +149,7 @@ export const gemini: Provider = {
         ...optionalFix(moveToDescription(keyword, node.schema)),
       }),
     ),
+    unenforcedComposition,
     allowedFormats(
       meta("undocumented-format", {
         severity: "warn",

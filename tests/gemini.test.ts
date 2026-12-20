@@ -90,9 +90,81 @@ describe("gemini", () => {
     expect(found.map((finding) => finding.fix)).toEqual([undefined, undefined]);
   });
 
-  it("points oneOf users at anyOf", () => {
-    const [finding] = findingsFor("gemini", { type: "object", properties: { v: { oneOf: [{ type: "string" }] } } });
-    expect(finding?.hint).toContain("anyOf");
+  it("unenforced-composition warns that allOf is ignored", () => {
+    const found = findingsFor("gemini", {
+      type: "object",
+      properties: { address: { allOf: [{ $ref: "#/$defs/address" }], description: "Where to send it." } },
+      $defs: { address: { type: "object", properties: { city: { type: "string" } } } },
+    });
+    expect(found.map((finding) => [finding.ruleId, finding.severity, finding.path, finding.message])).toEqual([
+      [
+        "gemini/unenforced-composition",
+        "warn",
+        "/properties/address",
+        '"allOf" is ignored, so the API does not enforce it.',
+      ],
+    ]);
+    expect(found[0]?.fix).toBeUndefined();
+  });
+
+  it("unenforced-composition warns that oneOf is treated as anyOf, and keeps it", () => {
+    const found = findingsFor("gemini", {
+      type: "object",
+      properties: { v: { oneOf: [{ type: "string" }, { type: "integer" }] } },
+    });
+    expect(found.map((finding) => [finding.ruleId, finding.severity, finding.path, finding.message])).toEqual([
+      [
+        "gemini/unenforced-composition",
+        "warn",
+        "/properties/v",
+        '"oneOf" is treated as "anyOf"; the API does not enforce that only one branch matches.',
+      ],
+    ]);
+    expect(found[0]?.fix).toBeUndefined();
+  });
+
+  it("unenforced-composition warns that a union beside a sibling type is ignored, once per keyword", () => {
+    const found = findingsFor("gemini", {
+      type: "object",
+      properties: {
+        contact: {
+          type: "object",
+          properties: { email: { type: "string" }, phone: { type: "string" } },
+          anyOf: [{ required: ["email"] }, { required: ["phone"] }],
+        },
+        id: { type: "string", oneOf: [{ enum: ["a"] }, { enum: ["b"] }] },
+      },
+    });
+    expect(found.every((finding) => finding.ruleId === "gemini/unenforced-composition")).toBe(true);
+    expect(found.map((finding) => [finding.path, finding.message])).toEqual([
+      ["/properties/contact", '"anyOf" beside "type" is ignored, so the API does not enforce it.'],
+      ["/properties/id", '"oneOf" beside "type" is ignored, so the API does not enforce it.'],
+    ]);
+  });
+
+  it("unenforced-composition leaves a standalone anyOf, and one beside properties without a type, alone", () => {
+    expect(
+      ruleIds("gemini", {
+        anyOf: [
+          { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+          { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      ruleIds("gemini", {
+        properties: { email: { type: "string" }, phone: { type: "string" } },
+        anyOf: [{ required: ["email"] }, { required: ["phone"] }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("undocumented-keyword no longer reports the combining keywords the docs now describe", () => {
+    const found = findingsFor("gemini", { allOf: [{ type: "string" }], oneOf: [{ type: "string" }] });
+    expect(found.map((finding) => finding.ruleId)).toEqual([
+      "gemini/unenforced-composition",
+      "gemini/unenforced-composition",
+    ]);
   });
 
   it("undocumented-format warns about formats beyond date-time, date, and time", () => {

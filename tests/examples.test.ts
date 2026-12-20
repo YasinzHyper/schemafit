@@ -41,11 +41,12 @@ const REMAINING: Record<string, Record<Selection, readonly string[]>> = {
       "warn openai/undocumented-keyword /properties/billing_address/properties/country",
     ],
     anthropic: [],
-    // The two "allOf"s, which only the OpenAI rule carries the merge for. The country code's
-    // length constraints, which the Gemini API strips, move into its description.
+    // The two "allOf"s, which the Gemini API ignores and only the OpenAI rule carries the merge
+    // for. The country code's length constraints, which the Gemini API strips, move into its
+    // description.
     gemini: [
-      "warn gemini/undocumented-keyword /properties/billing_address",
-      "warn gemini/undocumented-keyword /properties/currency",
+      "warn gemini/unenforced-composition /properties/billing_address",
+      "warn gemini/unenforced-composition /properties/currency",
     ],
     // Every provider's fixes on one schema reach a tool all three accept.
     all: [],

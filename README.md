@@ -13,7 +13,7 @@ Structured outputs and strict tool calling promise JSON that always matches your
 - Anthropic rejects `minimum` and `maxLength`. OpenAI and Gemini accept `minimum`.
 - OpenAI and Gemini handle recursive schemas. Anthropic rejects them.
 - `"format": "uri"` works on Anthropic, fails on OpenAI.
-- Gemini accepts `maxLength` and `uniqueItems`, then strips them before decoding without a word, so the constraint silently does nothing.
+- Gemini accepts `maxLength`, `uniqueItems`, and `allOf`, then ignores them without a word, so the constraint silently does nothing.
 
 `schemafit` is a linter for exactly this. It checks a schema against each provider's documented rules, tells you where it breaks and how to fix it, and links every finding to the official docs.
 
@@ -314,8 +314,8 @@ The short version of [the full rule list](docs/rules.md):
 | `minLength` / `maxLength` | undocumented | ✖ | ⚠ accepted, then stripped |
 | `maxItems` | ✔ | ✖ (`minItems` 0 or 1 only) | ✔ |
 | `pattern` | ✔ | ✔ no lookarounds, backreferences, `\b` | undocumented |
-| `allOf` | ✖ | ✔ but of two or more, none may hold `$ref`, `anyOf`, `allOf` | undocumented |
-| `oneOf` | ✖ use `anyOf` | ✖ use `anyOf` | undocumented |
+| `allOf` | ✖ | ✔ but of two or more, none may hold `$ref`, `anyOf`, `allOf` | ⚠ accepted, then ignored |
+| `oneOf` | ✖ use `anyOf` | ✖ use `anyOf` | ⚠ treated as `anyOf` |
 | `not` | ✖ | ✖ | undocumented |
 | `format: "uri"` | ✖ | ✔ | undocumented |
 | Size limits | 5000 properties, 10 levels, 1000 enum values | per request: 20 strict tools, 24 optional and 16 union parameters | "very large" schemas rejected |
