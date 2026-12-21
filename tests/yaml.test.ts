@@ -730,6 +730,47 @@ three:
     ]);
   });
 
+  it("attaches a comment inside a flow collection spread one entry to a line to the entry it sits on or above", () => {
+    const { attached } = readYaml(`anyOf: # the two shapes
+  [
+    # a string first
+    { type: string },
+    {
+      type: integer, # whole numbers
+      # never below zero
+      minimum: 0,
+      description: "a count
+        of items", # after the quote
+    }, # after the bracket
+    # below the last
+  ] # done
+`);
+    expect(attached).toEqual([
+      { line: 1, text: "# the two shapes", pointer: "/anyOf", trailing: true },
+      { line: 3, text: "# a string first", pointer: "/anyOf/0", trailing: false },
+      { line: 6, text: "# whole numbers", pointer: "/anyOf/1/type", trailing: true },
+      { line: 7, text: "# never below zero", pointer: "/anyOf/1/minimum", trailing: false },
+      { line: 10, text: "# after the quote", pointer: "/anyOf/1/description", trailing: true },
+      // No entry starts a line for these, so they stay with the key the collection is the value of.
+      { line: 11, text: "# after the bracket", pointer: "/anyOf", trailing: false },
+      { line: 12, text: "# below the last", pointer: "/anyOf", trailing: false },
+      { line: 13, text: "# done", pointer: "/anyOf", trailing: false },
+    ]);
+  });
+
+  it("attaches a comment inside a document spread one entry to a line to its entries, where it went to the end of the file", () => {
+    const { attached } = readYaml(`{
+  # what it is
+  "type": "object", # always
+  "required": ["id"]
+}
+`);
+    expect(attached).toEqual([
+      { line: 2, text: "# what it is", pointer: "/type", trailing: false },
+      { line: 3, text: "# always", pointer: "/type", trailing: true },
+    ]);
+  });
+
   it("attaches a comment and an empty line above a document that opens with no entry to the document", () => {
     const { attached, blanks } = readYaml(`# Generated; do not edit.
 

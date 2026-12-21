@@ -53,6 +53,12 @@ interface State {
   content: Set<number>;
   /** The comments found after a quoted scalar closed on a line of `content`, or between flow entries. */
   comments: Map<number, string>;
+  /**
+   * The lines inside a flow collection spread one entry to a line where a comment belongs to one of
+   * its entries, with the entry and whether a comment there goes after it, as `YamlComment` says:
+   * one after it where the line holds the entry, and one above it where the line holds nothing else.
+   */
+  slots: Map<number, Pick<YamlComment, "pointer" | "trailing">>;
   /** The JSON Pointer of each mapping entry and sequence item, by the line it starts on. */
   entries: Map<number, string>;
   /** The line the document's value starts on, past a `---` above it. Undefined for an empty document. */
@@ -183,7 +189,8 @@ export function parseYaml(text: string): unknown {
 /**
  * A comment of a YAML document, and the node it belongs to, so a rewrite can write it back
  * there. A comment on a line of its own belongs to the entry below it, and one after a value to
- * the entry that value belongs to.
+ * the entry that value belongs to, an entry of a flow collection spread one entry to a line
+ * included.
  */
 export interface YamlComment {
   line: number;
@@ -464,6 +471,7 @@ export function readYaml(text: string): {
     index: 0,
     content: new Set(),
     comments: new Map(),
+    slots: new Map(),
     entries: new Map(),
     at: "",
     sequences: new Map(),
@@ -552,11 +560,16 @@ function holdsScalarList(value: unknown): boolean {
 /**
  * Where each comment belongs: one on a line of its own to the first entry below it, and one
  * after a value to the entry whose line it is on, or whose value runs on to that line. An entry
- * holds one comment after it, so a second one after the same entry goes above it instead.
+ * holds one comment after it, so a second one after the same entry goes above it instead. A
+ * comment inside a flow collection belongs to one of its entries where it sits in one of the
+ * collection's `slots`, and to the block entry the collection sits in otherwise.
  */
 function attach(found: ReadonlyArray<{ n: number; remark: string; own: boolean }>, starts: readonly number[], state: State): YamlComment[] {
   const trailed = new Set<string>();
   return found.map(({ n, remark, own }) => {
+    const slot = state.slots.get(n);
+    // A line that holds nothing but the comment was cut down to nothing as one.
+    if (slot !== undefined && slot.trailing === (state.lines[n - 1]?.text !== "")) return { line: n, text: remark, ...slot };
     if (!own) {
       const start = starts.filter((line) => line <= n).pop();
       const pointer = start === undefined ? undefined : state.entries.get(start);
@@ -1315,10 +1328,11 @@ interface FlowKey {
  * thing on their line and undefined where they are not, and whether a comma follows its last entry.
  * An entry is `held` where a rewrite can write it on the lines the file did: one on a single line,
  * and a collection wrapped over lines or a plain or quoted scalar spread over them that opens on
- * the line the entry starts on, recorded as such.
+ * the line the entry starts on, recorded as such. Each entry has the JSON Pointer of its value
+ * where the collection has one, and says whether that value is a collection with something in it.
  */
 interface FlowShape {
-  entries: Array<{ column: number | undefined; from: Line; to: Line; held: boolean }>;
+  entries: Array<{ column: number | undefined; from: Line; to: Line; held: boolean; pointer?: string; collection: boolean }>;
   close?: number;
   /** The line its closing bracket is on. */
   closed?: Line;
@@ -1354,7 +1368,10 @@ function recordFlow<T extends object>(
   if (scanner.line !== line && spread === undefined && wrap === undefined) return value;
   const flow: YamlFlow = { pointer: at, kind, padded: padded && spread === undefined, width: line.indent + line.text.length };
   if (below !== undefined && below > 0) flow.below = below;
-  if (spread !== undefined) flow.spread = spread;
+  if (spread !== undefined) {
+    flow.spread = spread;
+    if (state !== undefined) slotComments(shape, line, state);
+  }
   if (wrap !== undefined) {
     flow.wrap = wrap;
     state?.held.add(at);
@@ -1363,6 +1380,33 @@ function recordFlow<T extends object>(
   // keeps the order the file writes them in.
   flows.splice(index, 0, flow);
   return value;
+}
+
+/**
+ * Where a comment inside a collection spread one entry to a line, which opened on `opened`, belongs
+ * to one of its entries: on a line of its own, to the entry below it, and after an entry, to that
+ * entry, where it follows the entry's value on the line that value ends on, or for a collection,
+ * on the line it starts on, which a rewrite writes as the entry's first. The slots of a collection
+ * nested in it, recorded as that one closed, stay its own. A comment anywhere else, such as one
+ * below the last entry or after the closing bracket of a collection that is an entry, has no slot,
+ * and stays with the block entry the collection sits in.
+ */
+function slotComments(shape: FlowShape, opened: Line, state: State): void {
+  const slot = (n: number, pointer: string, trailing: boolean): void => {
+    if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
+  };
+  let previous = opened.n;
+  for (const { from, to, pointer, collection } of shape.entries) {
+    if (pointer === undefined) return;
+    for (let n = previous + 1; n < from.n; n += 1) slot(n, pointer, false);
+    slot(collection ? from.n : to.n, pointer, true);
+    previous = to.n;
+  }
+}
+
+/** Whether a value is a collection with something in it, which an empty `[]` or `{}` is not. */
+function isCollection(value: unknown): boolean {
+  return typeof value === "object" && value !== null && Object.keys(value).length > 0;
 }
 
 /**
@@ -1457,9 +1501,11 @@ function parseFlowSequence(scanner: Scanner, at?: string, shape?: FlowShape): un
     const from = scanner.line;
     const column = startsLine(scanner) ? from.indent : undefined;
     const pointer = at === undefined ? undefined : joinPointer(at, items.length);
-    items.push(parseFlowNode(scanner, true, pointer));
+    const item = parseFlowNode(scanner, true, pointer);
+    items.push(item);
     const before = scanner.line;
-    shape?.entries.push({ column, from, to: before, held: before === from || heldOver(scanner, pointer) });
+    const held = before === from || heldOver(scanner, pointer);
+    shape?.entries.push({ column, from, to: before, held, ...(pointer === undefined ? {} : { pointer }), collection: isCollection(item) });
     skipSeparation(scanner);
     const char = scanner.text[scanner.pos];
     if (char === "]") closeShape(shape, scanner, false);
@@ -1501,9 +1547,11 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     // Where the value starts, which for one written on the line below its key is not where the entry does.
     skipSeparation(scanner);
     const opens = scanner.line;
-    mapping[key] = parseFlowNode(scanner, true, pointer, start);
+    const item = parseFlowNode(scanner, true, pointer, start);
+    mapping[key] = item;
     const before = scanner.line;
-    shape?.entries.push({ column: start?.column, from, to: before, held: before === from || (opens === from && heldOver(scanner, pointer)) });
+    const held = before === from || (opens === from && heldOver(scanner, pointer));
+    shape?.entries.push({ column: start?.column, from, to: before, held, ...(pointer === undefined ? {} : { pointer }), collection: isCollection(item) });
     skipSeparation(scanner);
     const char = scanner.text[scanner.pos];
     if (char === "}") closeShape(shape, scanner, false);

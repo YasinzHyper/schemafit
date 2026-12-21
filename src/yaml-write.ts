@@ -49,9 +49,12 @@
  * Comments read off a file go back to the entries they belong to: one that sat on a line of its
  * own goes on a line above its entry, at the entry's indentation, and one that sat after a value
  * goes after the line that value ends on: the entry's first line, or the last line of a plain or
- * quoted scalar that starts there and is spread over lines. An empty line between two entries goes
- * back above the entry below it, in its place among that entry's comments. What sat above a
- * document that opens with no entry, a flow collection or a scalar, goes back above the document.
+ * quoted scalar that starts there and is spread over lines. An entry of a flow collection the file
+ * spread one entry to a line is one like any other here, its comments on the collection's own
+ * lines, and a collection inside it that holds a commented entry is spread too, to give the comment
+ * a line. An empty line between two entries goes back above the entry below it, in its place among
+ * that entry's comments. What sat above a document that opens with no entry, a flow collection or a
+ * scalar, goes back above the document.
  */
 
 import { joinPointer } from "./pointer.js";
@@ -264,7 +267,7 @@ export function stringifyYaml(
   // What JSON would make of it — no undefined members, no functions — is what is written.
   const parsed = JSON.parse(json) as unknown;
   // A document the file wrote as one flow collection stays on the lines the file wrote it on.
-  const flow = commentsWithin("", placed) || foldsWithin("", placed) ? undefined : rootFlow(parsed, placed);
+  const flow = unplacedWithin("", placed) || foldsWithin("", placed) ? undefined : rootFlow(parsed, placed);
   const written = [...(placed.above.get("") ?? []), ...(flow ?? block(parsed, 0, "", placed).lines), ...end];
   const text = `${written.join("\n")}\n`;
   const read = readYaml(text);
@@ -356,10 +359,10 @@ function isLayout(line: string): boolean {
 function entry(prefix: string, value: unknown, indent: number, dash: boolean, pointer: string, layout: Layout): Written {
   const child = indent + INDENT;
   // A flow collection has no line of its own for a comment on one of its entries, or an empty
-  // line between two, and puts a string the file wrapped over lines on one. A list the file wrote
-  // one item to a line stays that way, and in a file that writes every collection in block style,
-  // so does one it did not hold.
-  const lined = layout.blockLists || layout.sequences.has(pointer) || commentsWithin(pointer, layout) || foldsWithin(pointer, layout);
+  // line between two, unless the file spread it one entry to a line, and puts a string the file
+  // wrapped over lines on one. A list the file wrote one item to a line stays that way, and in a
+  // file that writes every collection in block style, so does one it did not hold.
+  const lined = layout.blockLists || layout.sequences.has(pointer) || unplacedWithin(pointer, layout) || foldsWithin(pointer, layout);
   const flow = lined ? undefined : flowLines(prefix, value, indent, dash, pointer, layout);
   if (flow !== undefined) return { lines: flow, trail: 0 };
   if (isCollection(value)) {
@@ -412,6 +415,15 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
 /** Whether a comment belongs to an entry inside the node at `pointer`. */
 function commentsWithin(pointer: string, layout: Layout): boolean {
   return [...layout.above.keys(), ...layout.after.keys()].some((at) => at.startsWith(`${pointer}/`));
+}
+
+/**
+ * Whether a comment belongs to an entry inside the node at `pointer` that has no line of its own
+ * there: one the file spread one entry to a line has one for each of its entries, and for each
+ * entry of a collection inside it, which `flowEntry` spreads to make room.
+ */
+function unplacedWithin(pointer: string, layout: Layout): boolean {
+  return commentsWithin(pointer, layout) && layout.flows.get(pointer)?.spread === undefined;
 }
 
 /** Whether a collection the file spread over lines sits inside the node at `pointer`. */
@@ -812,7 +824,8 @@ function refilledLines(text: string, style: "plain" | Quote, start: number, inde
 /**
  * A collection spread one entry to a line as `spread` says, from `base`, the column the line it
  * opens on starts at: its opening bracket, which the caller puts at the end of that line, then
- * a line or more for each entry, and its closing bracket on a line of its own.
+ * a line or more for each entry, with the comments above it and the one after its first line,
+ * and its closing bracket on a line of its own.
  */
 function spreadLines(value: unknown[] | Record<string, unknown>, pointer: string, base: number, spread: YamlSpread, layout: Layout): string[] {
   const entries: Array<[string | undefined, unknown]> = Array.isArray(value)
@@ -821,7 +834,12 @@ function spreadLines(value: unknown[] | Record<string, unknown>, pointer: string
   const column = base + spread.entries;
   const lines = entries.flatMap(([key, item], index) => {
     const comma = index < entries.length - 1 || spread.trailing ? "," : "";
-    return flowEntry(key, item, joinPointer(pointer, key ?? index), column, comma, spread, layout);
+    const at = joinPointer(pointer, key ?? index);
+    const [first = "", ...rest] = flowEntry(key, item, at, column, comma, spread, layout);
+    const above = (layout.above.get(at) ?? []).map((text) => (text === "" ? "" : `${" ".repeat(column)}${text}`));
+    const after = layout.after.get(at);
+    // A scalar entry is on one line, and a collection's first line is where its value starts.
+    return [...above, after === undefined ? first : `${first} ${after}`, ...rest];
   });
   const [open, close] = Array.isArray(value) ? ["[", "]"] : ["{", "}"];
   return [open, ...lines, `${" ".repeat(base + spread.close)}${close}`];
@@ -833,8 +851,9 @@ function spreadLines(value: unknown[] | Record<string, unknown>, pointer: string
  * on one line or spread over lines. A collection that outgrows its line, or one the file did not
  * write, such as the branch a fix adds to an `anyOf`, goes on one line after its key, or below
  * it as far as the file's first one went, while it fits there, and is spread as `around`, the
- * collection it is in, is spread when it does not, or when it holds one the file spread. Inside
- * a flow collection, block style is no option.
+ * collection it is in, is spread when it does not, or when it holds one the file spread or a
+ * comment on one of its entries, which one line has no room for. Inside a flow collection, block
+ * style is no option.
  */
 function flowEntry(
   key: string | undefined,
@@ -853,7 +872,7 @@ function flowEntry(
   const record = layout.flows.get(pointer);
   // One the file spread stays where it opened, and any other goes below its key once it has to.
   const below = key === undefined ? undefined : record?.spread !== undefined ? record.below : (record?.below ?? layout.below);
-  if (record?.spread === undefined && !spreadsWithin(pointer, layout)) {
+  if (record?.spread === undefined && !spreadsWithin(pointer, layout) && !commentsWithin(pointer, layout)) {
     const flow = flowNode(value, pointer, layout);
     const width = flowWidth(pointer, layout);
     const after = `${head}${gap}${flow}${comma}`;
