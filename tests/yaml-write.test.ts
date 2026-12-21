@@ -740,20 +740,117 @@ required:
 `);
   });
 
-  it("puts a comment inside a collection spread over lines on its key's line or above it, as for one on a line", () => {
-    const { value, attached, layout } = readYaml(`anyOf: # the two shapes
+  it("keeps a comment inside a collection spread one entry to a line on the line of the entry it belongs to", () => {
+    // What Prettier writes, with comments added by hand.
+    const text = `anyOf: # the two shapes
   [
     # a string first
-    { type: string },
-    { type: integer },
+    { type: string }, # the usual one
+    {
+      type: integer, # whole numbers
+      # never below zero
+      minimum: 0,
+    },
+  ]
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    // A fix that lengthens an entry past its line spreads it, and the comment after it follows its first line.
+    const fixed = { anyOf: [{ type: "string", description: "A name, as the customer wrote it on the form." }, { type: "integer", minimum: 0 }] };
+    expect(stringifyYaml(fixed, attached, [], layout)).toBe(`anyOf: # the two shapes
+  [
+    # a string first
+    { # the usual one
+      type: string,
+      description: "A name, as the customer wrote it on the form.",
+    },
+    {
+      type: integer, # whole numbers
+      # never below zero
+      minimum: 0,
+    },
   ]
 `);
-    expect(stringifyYaml(value, attached, [], layout)).toBe(`# a string first
+  });
+
+  it("puts a comment inside a collection spread over lines that no entry of it starts a line for on its key's line or above it", () => {
+    const { value, attached, layout } = readYaml(`anyOf: # the two shapes
+  [
+    {
+      type: integer,
+    }, # after the bracket
+    { type: string },
+    # below the last
+  ]
+`);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(`# after the bracket
+# below the last
 anyOf: # the two shapes
   [
+    {
+      type: integer,
+    },
     { type: string },
-    { type: integer },
   ]
+`);
+  });
+
+  it("keeps the comments inside a document spread one entry to a line on their lines, where they went to the end of the file", () => {
+    const text = `{
+  # what it is
+  "type": "object", # always
+  "required": ["id"]
+}
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    const fixed = { ...(value as object), required: ["id", "name"], additionalProperties: false };
+    expect(stringifyYaml(fixed, attached, [], layout)).toBe(`{
+  # what it is
+  "type": "object", # always
+  "required": ["id", "name"],
+  "additionalProperties": false
+}
+`);
+  });
+
+  it("spreads a collection inside one spread one entry to a line where a comment belongs to one of its entries", () => {
+    // The anyOf the fix for openai/all-required wraps a $ref in, with the comment on the $ref moved into it.
+    const { layout } = readYaml(`properties:
+  {
+    addr: { $ref: "#/$defs/addr" },
+  }
+`);
+    const value = { properties: { addr: { anyOf: [{ $ref: "#/$defs/addr" }, { type: "null" }] } } };
+    const comment = { line: 3, text: "# where it ships", pointer: "/properties/addr/anyOf/0/$ref", trailing: true };
+    expect(stringifyYaml(value, [comment], [], layout)).toBe(`properties:
+  {
+    addr:
+      {
+        anyOf:
+          [
+            {
+              $ref: "#/$defs/addr", # where it ships
+            },
+            { type: "null" },
+          ],
+      },
+  }
+`);
+  });
+
+  it("writes in block style, with its comments, a collection spread over lines that would close under its key in a block mapping", () => {
+    const json = { entries: 2, close: 0, trailing: false };
+    const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 15, spread: json }] };
+    const comments = [
+      { line: 3, text: "# the key", pointer: "/required/0", trailing: false },
+      { line: 4, text: "# shown", pointer: "/required/1", trailing: true },
+    ];
+    expect(stringifyYaml({ type: "object", required: ["id", "name"] }, comments, [], layout)).toBe(`type: object
+required:
+  # the key
+  - id
+  - name # shown
 `);
   });
 

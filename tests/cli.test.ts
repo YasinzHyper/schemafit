@@ -1931,6 +1931,51 @@ additionalProperties: false
 `);
   });
 
+  it("--fix --write keeps the comments inside a flow collection Prettier spread one entry to a line on the lines of their entries", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "tool.yaml");
+    await writeFile(
+      file,
+      `type: object
+properties:
+  status:
+    oneOf:
+      [
+        # what the help desk shows
+        {
+          type: string,
+          format: uri, # a link to the ticket
+          description: "The status of the ticket.",
+        },
+        # no status yet
+        { type: "null" },
+      ]
+required: [status]
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // Each comment follows its entry through the rename of oneOf and the format folded into description.
+    expect(await readFile(file, "utf8")).toBe(`type: object
+properties:
+  status:
+    anyOf:
+      [
+        # what the help desk shows
+        {
+          type: string,
+          description: "The status of the ticket. Must be an absolute URI, such as https://example.com/a.", # a link to the ticket
+        },
+        # no status yet
+        { type: "null" },
+      ]
+required: [status]
+additionalProperties: false
+`);
+  });
+
   it("--fix --write carries a comment on a const over to the enum it is written as, and types a bare enum", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");
