@@ -940,6 +940,81 @@ anyOf: [
     expect(stringifyYaml({ type: "object", required: ["id", "name"] }, [], [], layout)).toBe("type: object\nrequired: [id, name]\n");
   });
 
+  it("keeps a comment inside a flow collection wrapped over lines on the line of the entry it belongs to", () => {
+    // What yaml.safe_dump(schema, default_flow_style=None) writes, with comments added by hand.
+    const text = `properties:
+  status:
+    type: string
+    enum: [open, pending, in_progress, waiting_on_customer, waiting_on_third_party, # active
+      # the terminal states
+      resolved, closed] # all of them
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+  });
+
+  it.each([
+    ["after an opening bracket that ends the first line", "required: [ # the keys\n  id, name]\n"],
+    ["after the closing bracket", "required: [id,\n  name] # the keys\n"],
+    ["after the closing bracket, and after an entry of the first line", "required: [id, # the first\n  name] # the keys\n"],
+  ])("keeps a comment on the key of a wrapped collection %s where it was", (_, text) => {
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+  });
+
+  it("starts a line after a comment inside a wrapped collection once a fix moves its entry to a line of its own", () => {
+    const { attached, layout } = readYaml("anyOf: [{type: string}, {type: integer}, # the two scalars\n  {type: boolean}]\n");
+    const value = { anyOf: [{ type: "string" }, { type: ["integer", "null"], description: "A count" }, { type: "boolean" }] };
+    // The comment goes with the entry it followed, and what came after it starts the next line.
+    expect(stringifyYaml(value, attached, [], layout)).toBe(`anyOf: [{type: string},
+  {type: [integer, "null"], description: A count}, # the two scalars
+  {type: boolean}]
+`);
+  });
+
+  it("keeps the comments inside a document wrapped over lines on their lines, where they went to the end of the file", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const { value, attached, layout } = readYaml(`{type: object, properties: {status: {type: string, enum: [open, pending, # active
+        closed]}, note: {type: string}}, # the two fields
+  # what it needs
+  required: [status]}
+`);
+    const schema = value as { properties: { note: { type: unknown } }; required: string[] };
+    schema.properties.note.type = ["string", "null"];
+    expect(stringifyYaml({ ...schema, required: ["status", "note"], additionalProperties: false }, attached, [], layout))
+      .toBe(`{type: object, properties: {status: {type: string, enum: [open, pending, # active
+        closed]}, note: {type: [string, "null"]}}, # the two fields
+  # what it needs
+  required: [status, note], additionalProperties: false}
+`);
+  });
+
+  it("puts the closing bracket of a wrapped collection on a line of its own once a commented entry is its last", () => {
+    const { attached, layout } = readYaml("count: {type: integer, description: Seats, # shown\n  minimum: 1}\n");
+    // The fix for anthropic/no-numeric-constraints drops the minimum, the last entry, into the description.
+    expect(stringifyYaml({ count: { type: "integer", description: "Seats Must be at least 1." } }, attached, [], layout)).toBe(`count: {type: integer,
+  description: Seats Must be at least 1. # shown
+  }
+`);
+  });
+
+  it("writes in block style, with its comments, a wrapped collection that would not read back on its lines", () => {
+    // A closing bracket under its key, which a block mapping does not allow.
+    const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
+    const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };
+    const comments = [
+      { line: 3, text: "# the key", pointer: "/required/0", trailing: false },
+      { line: 3, text: "# shown", pointer: "/required/1", trailing: true },
+    ];
+    // One line has no room for the comments, so the list goes into block style rather than lose them.
+    expect(stringifyYaml({ type: "object", required: ["id", "name"] }, comments, [], layout)).toBe(`type: object
+required:
+  # the key
+  - id
+  - name # shown
+`);
+  });
+
   it("wraps a flow collection a fix lengthened past its line the way the file wraps its own, rather than in block style", () => {
     // What yaml.safe_dump(schema, default_flow_style=None, sort_keys=False) writes: the enum wraps
     // past 80 columns, two columns in from its key.

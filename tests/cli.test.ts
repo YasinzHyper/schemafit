@@ -1116,6 +1116,36 @@ additionalProperties: false
 `);
   });
 
+  it("--fix --write keeps the comments inside a flow collection PyYAML wrapped over lines on the lines of their entries", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "tool.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=None, sort_keys=False) writes, with comments added by hand.
+    const head = `type: object
+properties:
+  status:
+    type: string
+    enum: [open, pending, in_progress, waiting_on_customer, waiting_on_third_party,
+      # the terminal states
+      resolved, closed, # kept for a year
+      archived] # all of them
+`;
+    await writeFile(
+      file,
+      `${head}  priority: {type: string}
+required: [status]
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // Each comment stays on the line of the entry it belongs to, where they went above the key or onto the first line.
+    expect(await readFile(file, "utf8")).toBe(`${head}  priority: {type: [string, "null"]}
+required: [status, priority]
+additionalProperties: false
+`);
+  });
+
   it("lints and fixes a YAML file whose description PyYAML wrapped inside a flow mapping", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");

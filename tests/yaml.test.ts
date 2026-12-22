@@ -723,8 +723,9 @@ three:
       { line: 1, text: "# The tools.", pointer: "/0", trailing: false },
       { line: 2, text: "# the first", pointer: "/0", trailing: true },
       { line: 3, text: "# its schema", pointer: "/0/schema", trailing: false },
-      { line: 5, text: "# one", pointer: "/0/schema/enum", trailing: true },
-      { line: 6, text: "# two", pointer: "/0/schema/enum", trailing: false },
+      // The list is wrapped over lines, so each comment goes with the entry it follows or sits above.
+      { line: 5, text: "# one", pointer: "/0/schema/enum/0", trailing: true },
+      { line: 6, text: "# two", pointer: "/0/schema/enum/1", trailing: false },
       { line: 9, text: "# after the quote", pointer: "/0/schema/title", trailing: true },
       { line: 10, text: "# The end.", pointer: null, trailing: false },
     ]);
@@ -768,6 +769,26 @@ three:
     expect(attached).toEqual([
       { line: 2, text: "# what it is", pointer: "/type", trailing: false },
       { line: 3, text: "# always", pointer: "/type", trailing: true },
+    ]);
+  });
+
+  it("attaches a comment inside a flow collection wrapped over lines to the entry it follows or sits above", () => {
+    const { attached } = readYaml(`enum: [open, pending, # the active ones
+  # the terminal ones
+  resolved, closed] # all of them
+schema: {type: object, properties: {status: {type: string, enum: [open, pending, # active
+        closed]}, note: {type: string}}, # the two fields
+  required: [status]}
+`);
+    expect(attached).toEqual([
+      // Of the entries on its line, a comment after them follows the last.
+      { line: 1, text: "# the active ones", pointer: "/enum/1", trailing: true },
+      { line: 2, text: "# the terminal ones", pointer: "/enum/2", trailing: false },
+      // After the closing bracket, it stays with the key the collection is the value of.
+      { line: 3, text: "# all of them", pointer: "/enum", trailing: true },
+      { line: 4, text: "# active", pointer: "/schema/properties/status/enum/1", trailing: true },
+      // The collections that close on its line are entries too, the outermost of them the one it follows.
+      { line: 5, text: "# the two fields", pointer: "/schema/properties", trailing: true },
     ]);
   });
 

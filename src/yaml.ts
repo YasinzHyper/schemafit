@@ -54,9 +54,10 @@ interface State {
   /** The comments found after a quoted scalar closed on a line of `content`, or between flow entries. */
   comments: Map<number, string>;
   /**
-   * The lines inside a flow collection spread one entry to a line where a comment belongs to one of
-   * its entries, with the entry and whether a comment there goes after it, as `YamlComment` says:
-   * one after it where the line holds the entry, and one above it where the line holds nothing else.
+   * The lines inside a flow collection spread one entry to a line or wrapped over lines where a
+   * comment belongs to one of its entries, with the entry and whether a comment there goes after
+   * it, as `YamlComment` says: one after it where the line holds the entry, and one above it where
+   * the line holds nothing else.
    */
   slots: Map<number, Pick<YamlComment, "pointer" | "trailing">>;
   /** The JSON Pointer of each mapping entry and sequence item, by the line it starts on. */
@@ -189,8 +190,8 @@ export function parseYaml(text: string): unknown {
 /**
  * A comment of a YAML document, and the node it belongs to, so a rewrite can write it back
  * there. A comment on a line of its own belongs to the entry below it, and one after a value to
- * the entry that value belongs to, an entry of a flow collection spread one entry to a line
- * included.
+ * the entry that value belongs to, an entry of a flow collection spread one entry to a line or
+ * wrapped over lines included.
  */
 export interface YamlComment {
   line: number;
@@ -1374,6 +1375,7 @@ function recordFlow<T extends object>(
   }
   if (wrap !== undefined) {
     flow.wrap = wrap;
+    if (state !== undefined) slotWrapped(shape, line, state);
     state?.held.add(at);
   }
   // Ahead of the collections nested in it, which were recorded as they closed, so the list
@@ -1392,16 +1394,38 @@ function recordFlow<T extends object>(
  * and stays with the block entry the collection sits in.
  */
 function slotComments(shape: FlowShape, opened: Line, state: State): void {
-  const slot = (n: number, pointer: string, trailing: boolean): void => {
-    if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
-  };
   let previous = opened.n;
   for (const { from, to, pointer, collection } of shape.entries) {
     if (pointer === undefined) return;
-    for (let n = previous + 1; n < from.n; n += 1) slot(n, pointer, false);
-    slot(collection ? from.n : to.n, pointer, true);
+    for (let n = previous + 1; n < from.n; n += 1) slotAt(state, n, pointer, false);
+    slotAt(state, collection ? from.n : to.n, pointer, true);
     previous = to.n;
   }
+}
+
+/**
+ * Where a comment inside a collection wrapped over lines, which opened on `opened`, belongs to one
+ * of its entries: on a line of its own, to the entry that starts the line below it, and after the
+ * last entry that ends on a line, to that entry, which for an entry spread over lines itself is
+ * where it ends. That is the entry a rewrite writes the comment after, starting the next entry on
+ * a line of its own wherever the file had it follow on the comment's line. The slots of a
+ * collection nested in it, recorded as that one closed, stay its own. A comment after an entry
+ * the closing bracket follows on its line comes after the bracket, and has no slot here.
+ */
+function slotWrapped(shape: FlowShape, opened: Line, state: State): void {
+  let previous = opened.n;
+  for (const [index, { from, to, pointer }] of shape.entries.entries()) {
+    if (pointer === undefined) return;
+    for (let n = previous + 1; n < from.n; n += 1) slotAt(state, n, pointer, false);
+    const next = shape.entries[index + 1]?.from ?? shape.closed;
+    if (next !== undefined && next.n > to.n) slotAt(state, to.n, pointer, true);
+    previous = to.n;
+  }
+}
+
+/** Gives the comment on line `n` to the entry at `pointer`, unless a collection nested in it already took that line. */
+function slotAt(state: State, n: number, pointer: string, trailing: boolean): void {
+  if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
 }
 
 /** Whether a value is a collection with something in it, which an empty `[]` or `{}` is not. */
