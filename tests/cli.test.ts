@@ -1976,6 +1976,58 @@ additionalProperties: false
 `);
   });
 
+  it("--fix --write keeps the comments inside a schema PyYAML wrapped over lines on the lines of their entries", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes, with comments added by hand.
+    await writeFile(
+      file,
+      `{type: object, properties: {title: {type: string, description: 'A one-line summary
+        of the problem, as the customer would put it', maxLength: 120}, priority: {
+      type: string, enum: [low, normal, high, urgent]}, contact: {type: string, format: email}, # where we reply
+    # free-form labels
+    tags: {type: array, items: {type: string}, minItems: 1}}, required: [title, priority]}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // They used to go to the end of the file.
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {title: {type: string, description: 'A one-line summary
+        of the problem, as the customer would put it', maxLength: 120}, priority: {
+      type: string, enum: [low, normal, high, urgent]},
+    contact: {type: [string, 'null'], format: email}, # where we reply
+    # free-form labels
+    tags: {type: [array, 'null'], items: {type: string}, minItems: 1}},
+  required: [title, priority, contact, tags], additionalProperties: false}
+`);
+  });
+
+  it("--fix --write carries a comment inside a schema PyYAML wrapped over lines over to the description a constraint is folded into", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "order.yaml");
+    await writeFile(
+      file,
+      `{type: object, properties: {code: {type: string, minLength: 3, maxLength: 8, description: The
+        short code the warehouse prints on the label}, qty: {type: integer, minimum: 1, # never zero
+      description: How many to ship}}, required: [code, qty], additionalProperties: false}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "anthropic", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // The description is the last entry of its collection, which closes on its line, so the comment goes above it.
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {code: {type: string, description: The
+        short code the warehouse prints on the label Must be at least 3 characters long. Must
+        be at most 8 characters long.}, qty: {type: integer,
+      # never zero
+      description: How many to ship Must be at least 1.}}, required: [code, qty],
+  additionalProperties: false}
+`);
+  });
+
   it("--fix --write carries a comment on a const over to the enum it is written as, and types a bare enum", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");

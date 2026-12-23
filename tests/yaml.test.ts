@@ -723,8 +723,9 @@ three:
       { line: 1, text: "# The tools.", pointer: "/0", trailing: false },
       { line: 2, text: "# the first", pointer: "/0", trailing: true },
       { line: 3, text: "# its schema", pointer: "/0/schema", trailing: false },
-      { line: 5, text: "# one", pointer: "/0/schema/enum", trailing: true },
-      { line: 6, text: "# two", pointer: "/0/schema/enum", trailing: false },
+      // The list is wrapped over lines, so each comment goes with the item it follows or sits above.
+      { line: 5, text: "# one", pointer: "/0/schema/enum/0", trailing: true },
+      { line: 6, text: "# two", pointer: "/0/schema/enum/1", trailing: false },
       { line: 9, text: "# after the quote", pointer: "/0/schema/title", trailing: true },
       { line: 10, text: "# The end.", pointer: null, trailing: false },
     ]);
@@ -769,6 +770,34 @@ three:
       { line: 2, text: "# what it is", pointer: "/type", trailing: false },
       { line: 3, text: "# always", pointer: "/type", trailing: true },
     ]);
+  });
+
+  it("attaches a comment inside a flow collection wrapped over lines to the entry that ends its line, or to the entry below it", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const { attached } = readYaml(`{type: object, properties: {status: {type: string, enum: [open, pending, closed]}, # where it stands
+    # who works on it
+    assignee: {type: string, description: Who to assign it to. Omit to leave it in
+        the queue for triage.}, labels: {type: array, items: {type: string, enum: [ # the kinds
+          bug, feature, # the usual two
+          question, duplicate]}}}, required: [status]} # strict
+`);
+    expect(attached).toEqual([
+      { line: 1, text: "# where it stands", pointer: "/properties/status", trailing: true },
+      { line: 2, text: "# who works on it", pointer: "/properties/assignee", trailing: false },
+      // No entry ends the line after an opening bracket, or the last line, so these still go to the end of the file.
+      { line: 4, text: "# the kinds", pointer: null, trailing: false },
+      // The line holds two items of the enum, and the second ends it.
+      { line: 5, text: "# the usual two", pointer: "/properties/labels/items/enum/1", trailing: true },
+      { line: 6, text: "# strict", pointer: null, trailing: false },
+    ]);
+  });
+
+  it("attaches a comment after the last entry of a wrapped collection to it where the closing bracket starts the line below", () => {
+    const { attached } = readYaml(`code: {type: string,
+  maxLength: 8 # the printer's limit
+  }
+`);
+    expect(attached).toEqual([{ line: 2, text: "# the printer's limit", pointer: "/code/maxLength", trailing: true }]);
   });
 
   it("attaches a comment and an empty line above a document that opens with no entry to the document", () => {

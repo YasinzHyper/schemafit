@@ -1073,6 +1073,111 @@ required: [status, assignee_email, customer_reference, escalation_reason,
     );
   });
 
+  it("keeps the comments inside a schema yaml.safe_dump wrapped over lines on the lines of their entries, through a fix that adds to it", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const text = `{type: object, properties: {status: {type: string, enum: [open, pending, closed]}, # where it stands
+    # who works on it
+    assignee: {type: string, description: Who to assign it to. Omit to leave it in
+        the queue for triage.}, labels: {type: array, items: {type: string, enum: [
+          bug, feature, # the usual two
+          question, duplicate]}}}, required: [status]}
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    const schema = value as { properties: { assignee: { type: unknown }; labels: { type: unknown } } };
+    schema.properties.assignee.type = ["string", "null"];
+    schema.properties.labels.type = ["array", "null"];
+    // The lines break where they do without the comments, which go after the entries they follow
+    // and above the one they sat above. These used to go to the end of the file.
+    const written = stringifyYaml({ ...schema, required: ["status", "assignee", "labels"], additionalProperties: false }, attached, [], layout);
+    expect(written).toBe(`{type: object, properties: {status: {type: string, enum: [open, pending, closed]}, # where it stands
+    # who works on it
+    assignee: {type: [string, "null"],
+      description: Who to assign it to. Omit to leave it in
+        the queue for triage.}, labels: {type: [array, "null"], items: {
+        type: string, enum: [
+          bug, feature, # the usual two
+          question, duplicate]}}}, required: [status, assignee, labels],
+  additionalProperties: false}
+`);
+    expect(readYaml(written).attached.map(({ pointer, trailing }) => [pointer, trailing])).toEqual([
+      ["/properties/status", true],
+      ["/properties/assignee", false],
+      ["/properties/labels/items/enum/1", true],
+    ]);
+  });
+
+  it("puts a comment after the last entry of a wrapped collection above that entry where the closing bracket follows it on its line", () => {
+    // A fix moves the comment on a minLength to the description the constraint is stated in, which it adds last.
+    const { layout } = readYaml(`code: {type: string, minLength: 3, # at least three
+  title: The short code the warehouse prints on the label}
+`);
+    const value = { code: { type: "string", title: "The short code the warehouse prints on the label", description: "Must be at least 3 characters long." } };
+    const comment = { line: 1, text: "# at least three", pointer: "/code/description", trailing: true };
+    const written = stringifyYaml(value, [comment], [], layout);
+    expect(written).toBe(`code: {type: string,
+  title: The short code the warehouse prints on the label,
+  # at least three
+  description: Must be at least 3 characters long.}
+`);
+    expect(readYaml(written).attached).toEqual([{ ...comment, line: 3, trailing: false }]);
+  });
+
+  it("keeps a comment after the last entry of a wrapped collection after it where the closing bracket starts the line below", () => {
+    const text = `code: {type: string,
+  maxLength: 8 # the printer's limit
+  }
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    // An entry a fix adds after it starts the line below the comment.
+    expect(stringifyYaml({ code: { type: "string", maxLength: 8, title: "Code" } }, attached, [], layout)).toBe(`code: {type: string,
+  maxLength: 8, # the printer's limit
+  title: Code
+  }
+`);
+  });
+
+  it("wraps a collection inside a wrapped one where a comment belongs to one of its entries, rather than write it on one line", () => {
+    // The anyOf the fix for openai/all-required wraps a $ref in, with the comment on the $ref moved into it.
+    const { layout } = readYaml(`properties: {addr: {$ref: '#/$defs/addr'},
+  name: {type: string}}
+`);
+    const value = { properties: { addr: { anyOf: [{ $ref: "#/$defs/addr" }, { type: "null" }] }, name: { type: "string" } } };
+    const comment = { line: 1, text: "# where it ships", pointer: "/properties/addr/anyOf/0/$ref", trailing: true };
+    const written = stringifyYaml(value, [comment], [], layout);
+    expect(written).toBe(`properties: {addr: {anyOf: [{
+        # where it ships
+        $ref: '#/$defs/addr'}, {type: 'null'}]},
+  name: {type: string}}
+`);
+    expect(readYaml(written).attached).toEqual([{ ...comment, line: 2, trailing: false }]);
+  });
+
+  it("keeps a comment after the closing bracket of a wrapped collection there, where after its first line it would follow an entry of it", () => {
+    const text = `tags: {type: array, items: {type: string},
+  minItems: 1} # at least one
+`;
+    const { value, attached, layout } = readYaml(text);
+    // It used to go after the key's line, where it would now be read as a comment on items.
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    const written = stringifyYaml({ tags: { type: ["array", "null"], items: { type: "string" }, minItems: 1 } }, attached, [], layout);
+    expect(written).toBe(`tags: {type: [array, "null"],
+  items: {type: string},
+  minItems: 1} # at least one
+`);
+    expect(readYaml(written).attached).toEqual([{ line: 3, text: "# at least one", pointer: "/tags", trailing: true }]);
+  });
+
+  it("puts a comment of the key a wrapped collection is the value of after its last line, where a comment of an entry ends its first", () => {
+    const text = `contact: {anyOf: [{type: string}, # a name
+    {type: integer}]} # either
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(attached.map(({ pointer }) => pointer)).toEqual(["/contact/anyOf/0", "/contact"]);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+  });
+
   it("wraps a sentence a fix added to a plain or quoted scalar wrapped inside a flow collection on the lines the file wrapped it on", () => {
     // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes.
     const { layout } = readYaml(`{type: object, properties: {code: {type: string, description: The short code the warehouse
