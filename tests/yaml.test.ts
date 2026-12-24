@@ -723,8 +723,9 @@ three:
       { line: 1, text: "# The tools.", pointer: "/0", trailing: false },
       { line: 2, text: "# the first", pointer: "/0", trailing: true },
       { line: 3, text: "# its schema", pointer: "/0/schema", trailing: false },
-      { line: 5, text: "# one", pointer: "/0/schema/enum", trailing: true },
-      { line: 6, text: "# two", pointer: "/0/schema/enum", trailing: false },
+      // The enum is wrapped over lines, so these belong to its items, as on any entry of their own.
+      { line: 5, text: "# one", pointer: "/0/schema/enum/0", trailing: true },
+      { line: 6, text: "# two", pointer: "/0/schema/enum/1", trailing: false },
       { line: 9, text: "# after the quote", pointer: "/0/schema/title", trailing: true },
       { line: 10, text: "# The end.", pointer: null, trailing: false },
     ]);
@@ -755,6 +756,34 @@ three:
       { line: 11, text: "# after the bracket", pointer: "/anyOf", trailing: false },
       { line: 12, text: "# below the last", pointer: "/anyOf", trailing: false },
       { line: 13, text: "# done", pointer: "/anyOf", trailing: false },
+    ]);
+  });
+
+  it("attaches a comment inside a flow collection wrapped over lines to the entry it follows or sits above", () => {
+    // Collections wrapped the way PyYAML wraps them past 80 columns, with comments added by hand.
+    const { attached } = readYaml(`properties:
+  host: {type: string, format: hostname, description: Where it runs, # free text
+    # never empty
+    minLength: 1, maxLength: 64} # after the bracket
+  tags: {type: array, items: {enum: [a, b, # the first two
+        c]}, minItems: 1, # at least one
+    uniqueItems: true}
+required: [host, # the address
+  tags # the labels
+  ]
+`);
+    expect(attached).toEqual([
+      // After the entries of a line, a comment follows the last of them, not the first.
+      { line: 2, text: "# free text", pointer: "/properties/host/description", trailing: true },
+      { line: 3, text: "# never empty", pointer: "/properties/host/minLength", trailing: false },
+      // After the closing bracket, it is the collection's, which stays with the key it is the value of.
+      { line: 4, text: "# after the bracket", pointer: "/properties/host", trailing: true },
+      { line: 5, text: "# the first two", pointer: "/properties/tags/items/enum/1", trailing: true },
+      // Past the brackets of the collections inside it, a comment follows the entry after them.
+      { line: 6, text: "# at least one", pointer: "/properties/tags/minItems", trailing: true },
+      { line: 8, text: "# the address", pointer: "/required/0", trailing: true },
+      // A closing bracket on a line of its own leaves the line before to the last entry.
+      { line: 9, text: "# the labels", pointer: "/required/1", trailing: true },
     ]);
   });
 

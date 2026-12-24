@@ -893,6 +893,60 @@ required:
     expect(stringifyYaml(value, [], [], layout)).toBe(text);
   });
 
+  it("keeps a comment inside a collection wrapped over lines on the line of the entry it belongs to", () => {
+    // Collections wrapped the way PyYAML wraps them past 80 columns, with comments added by hand.
+    const text = `properties:
+  host: {type: string, format: hostname, description: Where it runs, # free text
+    # never empty
+    minLength: 1, maxLength: 64} # after the bracket
+  tags: {type: array, items: {enum: [a, b, # the first two
+        c]}, minItems: 1, # at least one
+    uniqueItems: true}
+required: [host, # the address
+  tags # the labels
+  ]
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    const fixed = structuredClone(value) as {
+      properties: { host: Record<string, unknown>; tags: { items: { enum: string[] } }; note?: unknown };
+      required: string[];
+    };
+    fixed.properties.host.description = "Where it runs, as a host name the resolver knows.";
+    delete fixed.properties.host.maxLength;
+    fixed.properties.tags.items.enum.push("d");
+    fixed.properties.note = { type: ["string", "null"] };
+    fixed.required.push("note");
+    // An entry a fix pushes onto a line of its own takes its comment along, and what a fix adds
+    // after a commented entry starts the line after it.
+    expect(stringifyYaml(fixed, attached, [], layout)).toBe(`properties:
+  host: {type: string, format: hostname,
+    description: "Where it runs, as a host name the resolver knows.", # free text
+    # never empty
+    minLength: 1} # after the bracket
+  tags: {type: array, items: {enum: [a, b, # the first two
+        c, d]}, minItems: 1, # at least one
+    uniqueItems: true}
+  note:
+    type: [string, "null"]
+required: [host, # the address
+  tags, # the labels
+  note
+  ]
+`);
+  });
+
+  it("puts the closing bracket of a wrapped collection on a line of its own once a fix leaves a commented entry last", () => {
+    const { value, attached, layout } = readYaml(`code: {type: string, description: The code, # printed on the label
+  maxLength: 8}
+`);
+    const { maxLength: _, ...fixed } = (value as { code: Record<string, unknown> }).code;
+    // After the bracket, the comment would be the collection's rather than the description's.
+    expect(stringifyYaml({ code: fixed }, attached, [], layout)).toBe(`code: {type: string, description: The code # printed on the label
+  }
+`);
+  });
+
   it("keeps a document the file wrote as one flow mapping wrapped over lines on those lines", () => {
     const { value, layout } = readYaml("{type: object, properties: {a: {type: string}},\n  required: [a]}\n");
     expect(stringifyYaml({ ...(value as object), additionalProperties: false }, [], [], layout)).toBe(
@@ -938,6 +992,30 @@ anyOf: [
     const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
     const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };
     expect(stringifyYaml({ type: "object", required: ["id", "name"] }, [], [], layout)).toBe("type: object\nrequired: [id, name]\n");
+  });
+
+  it("keeps a comment after a list a fix lengthened past its line, and wraps, after the list's closing bracket", () => {
+    const { value, attached, layout } = readYaml(`enum: [billing, outage, feature-request, account, security, integrations, performance,
+  other]
+required: [category, first_name] # the ones a ticket needs
+`);
+    const fixed = { ...(value as object), required: ["category", "first_name", "last_name_of_the_customer", "email_address_of_the_customer"] };
+    // After the first line, it would follow the key a fix added there rather than the list.
+    expect(stringifyYaml(fixed, attached, [], layout)).toBe(`enum: [billing, outage, feature-request, account, security, integrations, performance,
+  other]
+required: [category, first_name, last_name_of_the_customer,
+  email_address_of_the_customer] # the ones a ticket needs
+`);
+  });
+
+  it("writes a wrapped collection that would not read back on its lines in block style where a comment belongs to one of its entries", () => {
+    // One line has no room for the comment, which an item in block style gives a line.
+    const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
+    const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };
+    const comment = { line: 3, text: "# the label", pointer: "/required/1", trailing: true };
+    expect(stringifyYaml({ type: "object", required: ["id", "name"] }, [comment], [], layout)).toBe(
+      "type: object\nrequired:\n  - id\n  - name # the label\n",
+    );
   });
 
   it("wraps a flow collection a fix lengthened past its line the way the file wraps its own, rather than in block style", () => {

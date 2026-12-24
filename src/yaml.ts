@@ -54,9 +54,10 @@ interface State {
   /** The comments found after a quoted scalar closed on a line of `content`, or between flow entries. */
   comments: Map<number, string>;
   /**
-   * The lines inside a flow collection spread one entry to a line where a comment belongs to one of
-   * its entries, with the entry and whether a comment there goes after it, as `YamlComment` says:
-   * one after it where the line holds the entry, and one above it where the line holds nothing else.
+   * The lines inside a flow collection spread one entry to a line or wrapped over lines where a
+   * comment belongs to one of its entries, with the entry and whether a comment there goes after it,
+   * as `YamlComment` says: one after it where the line holds the entry, and one above it where the
+   * line holds nothing else.
    */
   slots: Map<number, Pick<YamlComment, "pointer" | "trailing">>;
   /** The JSON Pointer of each mapping entry and sequence item, by the line it starts on. */
@@ -189,8 +190,8 @@ export function parseYaml(text: string): unknown {
 /**
  * A comment of a YAML document, and the node it belongs to, so a rewrite can write it back
  * there. A comment on a line of its own belongs to the entry below it, and one after a value to
- * the entry that value belongs to, an entry of a flow collection spread one entry to a line
- * included.
+ * the entry that value belongs to, an entry of a flow collection spread one entry to a line or
+ * wrapped over lines included.
  */
 export interface YamlComment {
   line: number;
@@ -1375,6 +1376,7 @@ function recordFlow<T extends object>(
   if (wrap !== undefined) {
     flow.wrap = wrap;
     state?.held.add(at);
+    if (state !== undefined) slotWrapped(shape, line, state);
   }
   // Ahead of the collections nested in it, which were recorded as they closed, so the list
   // keeps the order the file writes them in.
@@ -1392,16 +1394,41 @@ function recordFlow<T extends object>(
  * and stays with the block entry the collection sits in.
  */
 function slotComments(shape: FlowShape, opened: Line, state: State): void {
-  const slot = (n: number, pointer: string, trailing: boolean): void => {
-    if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
-  };
   let previous = opened.n;
   for (const { from, to, pointer, collection } of shape.entries) {
     if (pointer === undefined) return;
-    for (let n = previous + 1; n < from.n; n += 1) slot(n, pointer, false);
-    slot(collection ? from.n : to.n, pointer, true);
+    for (let n = previous + 1; n < from.n; n += 1) slot(state, n, pointer, false);
+    slot(state, collection ? from.n : to.n, pointer, true);
     previous = to.n;
   }
+}
+
+/**
+ * Where a comment inside a collection wrapped over lines, which opened on `opened`, belongs to one
+ * of its entries: on a line of its own, to the entry below it, which starts the line after, and
+ * after the entries of a line, to the last of them, where its value ends there. That is the entry
+ * whose value the comment follows, past the entries before it on the line. A comment after the
+ * closing bracket, where it follows the last entry on its line, comes after the collection rather
+ * than one of its entries, and stays with the entry the collection is the value of, as one does
+ * in the collection that entry is in. On a line where an entry runs on to the next, the comment is
+ * inside that entry's value, a collection wrapped this way that records its own slots.
+ */
+function slotWrapped(shape: FlowShape, opened: Line, state: State): void {
+  const { entries, closed } = shape;
+  let previous = opened.n;
+  entries.forEach(({ from, to, pointer }, index) => {
+    if (pointer === undefined) return;
+    for (let n = previous + 1; n < from.n; n += 1) slot(state, n, pointer, false);
+    // What follows the entry on its last line, if anything: the next entry, or the closing bracket.
+    const next = entries[index + 1]?.from ?? closed;
+    if (next?.n !== to.n) slot(state, to.n, pointer, true);
+    previous = to.n;
+  });
+}
+
+/** Gives the comment on line `n` to an entry, unless a collection nested deeper gave it one first. */
+function slot(state: State, n: number, pointer: string, trailing: boolean): void {
+  if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
 }
 
 /** Whether a value is a collection with something in it, which an empty `[]` or `{}` is not. */

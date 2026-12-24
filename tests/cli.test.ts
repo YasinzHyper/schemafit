@@ -1976,6 +1976,32 @@ additionalProperties: false
 `);
   });
 
+  it("--fix --write keeps the comments inside a schema PyYAML wrapped as one flow mapping on the lines of their entries", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "tool.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    await writeFile(
+      file,
+      `# Generated.
+{additionalProperties: false, properties: {kind: {oneOf: [{type: string}, {type: integer}], # either
+      description: The kind}, url: {description: Where the page is, # see RFC 3986
+      format: uri, type: string}}, required: [kind, url], type: object}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // They used to go to the end of the file. Each follows its entry through the rename of oneOf
+    // and the sentence the dropped format adds to the description.
+    expect(await readFile(file, "utf8")).toBe(`# Generated.
+{additionalProperties: false, properties: {kind: {anyOf: [{type: string}, {type: integer}], # either
+      description: The kind}, url: {description: "Where the page is
+        Must be an absolute URI, such as https://example.com/a.", # see RFC 3986
+      type: string}}, required: [kind, url], type: object}
+`);
+  });
+
   it("--fix --write carries a comment on a const over to the enum it is written as, and types a bare enum", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");
