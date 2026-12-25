@@ -52,9 +52,12 @@
  * quoted scalar that starts there and is spread over lines. An entry of a flow collection the file
  * spread one entry to a line is one like any other here, its comments on the collection's own
  * lines, and a collection inside it that holds a commented entry is spread too, to give the comment
- * a line. An empty line between two entries goes back above the entry below it, in its place among
- * that entry's comments. What sat above a document that opens with no entry, a flow collection or a
- * scalar, goes back above the document.
+ * a line. So is an entry of one the file wrapped over lines, as PyYAML wraps one, except that a
+ * comment after it goes after the line its value ends on, and the next entry starts a line below
+ * it, as does an entry with a comment above it, and a collection inside it that holds a commented
+ * entry is wrapped. An empty line between two entries goes back above the entry below it, in its
+ * place among that entry's comments. What sat above a document that opens with no entry, a flow
+ * collection or a scalar, goes back above the document.
  */
 
 import { joinPointer } from "./pointer.js";
@@ -329,19 +332,25 @@ function commented({ lines, trail }: Written, pad: string, pointer: string, layo
   const after = layout.after.get(pointer);
   if (after === undefined) return { lines: [...above, ...lines], trail: above.length + trail };
   const trailed = lines.map((line, index) => (index === trail ? `${line} ${after}` : line));
-  // Where the reader would take the comment into the value before it, the comment goes on a line
-  // of its own above the entry instead, rather than be lost or change the value.
+  // Where the reader would take the comment into the value before it, or into a comment already
+  // on that line, such as one after an entry of a flow collection wrapped over lines that ends
+  // there, the comment goes on a line of its own above the entry instead, rather than be lost or
+  // change the value.
   if (!readsAlike(lines, trailed, pad.length)) {
     return { lines: [...above, `${pad}${after}`, ...lines], trail: above.length + 1 + trail };
   }
   return { lines: [...above, ...trailed], trail: above.length + trail };
 }
 
-/** Whether two versions of an entry's lines at `indent` read as the same value. */
+/**
+ * Whether an entry's lines at `indent` with a comment added after one of them, `other`, read as
+ * the same value, with that comment as one more of their own.
+ */
 function readsAlike(lines: readonly string[], other: readonly string[], indent: number): boolean {
   const text = (written: readonly string[]): string => `${written.map((line) => line.slice(indent)).join("\n")}\n`;
   try {
-    return readsBack(text(other), parseYaml(text(lines)));
+    const [before, commented] = [readYaml(text(lines)), readYaml(text(other))];
+    return JSON.stringify(commented.value) === JSON.stringify(before.value) && commented.comments.length === before.comments.length + 1;
   } catch {
     return false;
   }
@@ -420,10 +429,13 @@ function commentsWithin(pointer: string, layout: Layout): boolean {
 /**
  * Whether a comment belongs to an entry inside the node at `pointer` that has no line of its own
  * there: one the file spread one entry to a line has one for each of its entries, and for each
- * entry of a collection inside it, which `flowEntry` spreads to make room.
+ * entry of a collection inside it, which `flowEntry` spreads to make room, and so does one the
+ * file wrapped over lines, where `wrapOnto` starts and ends lines around the comments, wrapping
+ * a collection inside it that holds one.
  */
 function unplacedWithin(pointer: string, layout: Layout): boolean {
-  return commentsWithin(pointer, layout) && layout.flows.get(pointer)?.spread === undefined;
+  const record = layout.flows.get(pointer);
+  return commentsWithin(pointer, layout) && record?.spread === undefined && record?.wrap === undefined;
 }
 
 /** Whether a collection the file spread over lines sits inside the node at `pointer`. */
@@ -463,6 +475,7 @@ function rootFlow(value: unknown, layout: Layout): string[] | undefined {
   if (wrap !== undefined && isCollection(value)) {
     const lines = wrapLines(value, "", "", 0, wrap, padded, layout);
     if (readsBack(`${lines.join("\n")}\n`, value)) return lines;
+    if (commentsWithin("", layout)) return undefined;
   }
   const flow = flowCollection(value, "", layout);
   if (flow === undefined) return undefined;
@@ -487,9 +500,10 @@ function flowLines(prefix: string, value: unknown, indent: number, dash: boolean
   const below = dash ? undefined : record?.below;
   if (record?.spread !== undefined && isCollection(value)) return spreadEntry(prefix, value, indent, dash, below, record.spread, pointer, layout);
   if (record?.wrap !== undefined && isCollection(value)) {
-    // Where the wrapped lines would not read back, it is written as any other flow collection the file held.
+    // Where the wrapped lines would not read back, it is written as any other flow collection the
+    // file held, or in block style where a comment belongs inside it, which one line has no room for.
     const entry = wrapEntry(prefix, value, indent, dash, below, record.wrap, record.padded, pointer, layout);
-    if (entry !== undefined) return entry;
+    if (entry !== undefined || commentsWithin(pointer, layout)) return entry;
   }
   const flow = flowCollection(value, pointer, layout);
   if (flow === undefined) return undefined;
@@ -638,26 +652,36 @@ function wrapOnto(
   // `flowWidth` lets a collection grow on its line whatever the file wrote.
   const room = Math.max(width, FLOW_WIDTH);
   pen.line += open;
+  // Whether the line so far ends with a comment, which the next entry cannot follow on it.
+  let commented = false;
   entries.forEach(([key, item], at) => {
     const last = at === entries.length - 1;
     const comma = last && !wrap.trailing ? "" : ",";
     const where = joinPointer(pointer, key ?? at);
+    // A comment after the last entry would follow the closing bracket where that ends the line
+    // too, so it goes on a line of its own above the entry, after any already there.
+    const hoisted = last && wrap.close === undefined;
+    const trailing = layout.after.get(where);
+    const after = hoisted ? undefined : trailing;
+    const above = [...(layout.above.get(where) ?? []), ...(hoisted && trailing !== undefined ? [trailing] : [])];
     // A flow mapping's key runs to its first colon, so a key holding one is quoted.
     const head = key === undefined ? "" : `${flowScalar(key, key.includes(":"), quoteAt(where, layout, true))}: `;
     const gap = at === 0 ? pad : " ";
     // Where it goes after the line so far, which is where its lines are worked out from.
     const whole = `${head}${flowNode(item, where, layout)}${last ? closing : ""}`;
+    // A collection holding a comment is wrapped too, since its line has no room for one.
     const inner =
       wrappedWithin(item, where, `${pen.line}${gap}${head}`.length, frame, width, column + whole.length > width, layout) ??
-      (column + whole.length > room ? outgrownWithin(item, where, room - frame, frame, layout) : undefined);
+      (column + whole.length > room || commentsWithin(where, layout) ? outgrownWithin(item, where, room - frame, frame, layout) : undefined);
     // What the entry puts on the line it starts on: all of it, or up to where it is wrapped.
     const first = inner === undefined ? whole : `${head}${inner.first}`;
     // The comma is left out of the measure, so an entry that gains one as a fix adds another after
     // it stays where it was. The first entry is measured too: no entry the file wrote carries its
     // line past the file's longest, so one that does was pushed along it by what a fix added
     // before it, and starts a new line after the opening bracket, as PyYAML starts one there.
-    if (starts.has(at) || `${pen.line}${gap}${first}`.length > width) {
-      pen.done.push(pen.line);
+    // An entry with a comment above it starts a line below the comment, as does one after a comment.
+    if (commented || above.length > 0 || starts.has(at) || `${pen.line}${gap}${first}`.length > width) {
+      pen.done.push(pen.line, ...above.map((text) => (text === "" ? "" : `${" ".repeat(column)}${text}`)));
       pen.line = " ".repeat(column);
     } else {
       pen.line += at === 0 ? pad : " ";
@@ -666,6 +690,9 @@ function wrapOnto(
     if (inner === undefined) pen.line += flowNode(item, where, layout);
     else inner.write(pen, column);
     pen.line += comma;
+    // A comment after the entry goes after the line its value ends on, and ends that line.
+    if (after !== undefined) pen.line += ` ${after}`;
+    commented = after !== undefined;
   });
   if (wrap.close === undefined) {
     pen.line += closing;

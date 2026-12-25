@@ -723,8 +723,8 @@ three:
       { line: 1, text: "# The tools.", pointer: "/0", trailing: false },
       { line: 2, text: "# the first", pointer: "/0", trailing: true },
       { line: 3, text: "# its schema", pointer: "/0/schema", trailing: false },
-      { line: 5, text: "# one", pointer: "/0/schema/enum", trailing: true },
-      { line: 6, text: "# two", pointer: "/0/schema/enum", trailing: false },
+      { line: 5, text: "# one", pointer: "/0/schema/enum/0", trailing: true },
+      { line: 6, text: "# two", pointer: "/0/schema/enum/1", trailing: false },
       { line: 9, text: "# after the quote", pointer: "/0/schema/title", trailing: true },
       { line: 10, text: "# The end.", pointer: null, trailing: false },
     ]);
@@ -768,6 +768,43 @@ three:
     expect(attached).toEqual([
       { line: 2, text: "# what it is", pointer: "/type", trailing: false },
       { line: 3, text: "# always", pointer: "/type", trailing: true },
+    ]);
+  });
+
+  it("attaches a comment inside a flow collection wrapped over lines to the last entry that ends its line, or to the entry below it", () => {
+    const { attached } = readYaml(`enum: [low, medium, high, # the usual
+  # rare
+  critical, unknown] # after the bracket
+anyOf: [{type: string, description: 'a name,
+    as written'}, # after the quote
+  {type: integer, minimum: 0}, # whole numbers
+  {type: "null"}]
+`);
+    expect(attached).toEqual([
+      // After the last of the entries on its line, not the first.
+      { line: 1, text: "# the usual", pointer: "/enum/2", trailing: true },
+      { line: 2, text: "# rare", pointer: "/enum/3", trailing: false },
+      // No entry ends this line before the comment: the bracket that closes the collection does.
+      { line: 3, text: "# after the bracket", pointer: "/enum", trailing: true },
+      { line: 5, text: "# after the quote", pointer: "/anyOf/0", trailing: true },
+      { line: 6, text: "# whole numbers", pointer: "/anyOf/1", trailing: true },
+    ]);
+  });
+
+  it("attaches a comment inside a document yaml.safe_dump wrapped over lines to its entries, where it went to the end of the file", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes, with comments added by hand.
+    const { attached } = readYaml(`{type: object, properties: {level: {type: string, enum: [low, medium, high, critical, # pages someone
+        unknown, informational, deprecated, retired]}, tags: {type: array, items: { # one per page
+        type: string, format: uri}, description: Pages that describe the incident}},
+  # only the level is asked for
+  required: [level]} # strict
+`);
+    expect(attached).toEqual([
+      { line: 1, text: "# pages someone", pointer: "/properties/level/enum/3", trailing: true },
+      // After an opening bracket and after the closing one, no entry ends the line before the comment.
+      { line: 2, text: "# one per page", pointer: null, trailing: false },
+      { line: 4, text: "# only the level is asked for", pointer: "/required", trailing: false },
+      { line: 5, text: "# strict", pointer: null, trailing: false },
     ]);
   });
 

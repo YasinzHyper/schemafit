@@ -54,9 +54,10 @@ interface State {
   /** The comments found after a quoted scalar closed on a line of `content`, or between flow entries. */
   comments: Map<number, string>;
   /**
-   * The lines inside a flow collection spread one entry to a line where a comment belongs to one of
-   * its entries, with the entry and whether a comment there goes after it, as `YamlComment` says:
-   * one after it where the line holds the entry, and one above it where the line holds nothing else.
+   * The lines inside a flow collection spread one entry to a line or wrapped over lines where a
+   * comment belongs to one of its entries, with the entry and whether a comment there goes after
+   * it, as `YamlComment` says: one after it where the line holds the entry, and one above it where
+   * the line holds nothing else.
    */
   slots: Map<number, Pick<YamlComment, "pointer" | "trailing">>;
   /** The JSON Pointer of each mapping entry and sequence item, by the line it starts on. */
@@ -189,8 +190,8 @@ export function parseYaml(text: string): unknown {
 /**
  * A comment of a YAML document, and the node it belongs to, so a rewrite can write it back
  * there. A comment on a line of its own belongs to the entry below it, and one after a value to
- * the entry that value belongs to, an entry of a flow collection spread one entry to a line
- * included.
+ * the entry that value belongs to, an entry of a flow collection spread one entry to a line or
+ * wrapped over lines included.
  */
 export interface YamlComment {
   line: number;
@@ -205,6 +206,8 @@ export interface YamlComment {
   /**
    * Whether it goes after the value its entry's first line starts — on that line, or on the last
    * of a plain or quoted scalar spread over lines — rather than on a line of its own above it.
+   * An entry of a flow collection wrapped over lines may share its lines with others, so one after
+   * it goes after the line its value ends on, its closing bracket and the comma after it included.
    */
   trailing: boolean;
 }
@@ -1370,11 +1373,12 @@ function recordFlow<T extends object>(
   if (below !== undefined && below > 0) flow.below = below;
   if (spread !== undefined) {
     flow.spread = spread;
-    if (state !== undefined) slotComments(shape, line, state);
+    if (state !== undefined) slotComments(shape, line, state, false);
   }
   if (wrap !== undefined) {
     flow.wrap = wrap;
     state?.held.add(at);
+    if (state !== undefined) slotComments(shape, line, state, true);
   }
   // Ahead of the collections nested in it, which were recorded as they closed, so the list
   // keeps the order the file writes them in.
@@ -1383,23 +1387,33 @@ function recordFlow<T extends object>(
 }
 
 /**
- * Where a comment inside a collection spread one entry to a line, which opened on `opened`, belongs
- * to one of its entries: on a line of its own, to the entry below it, and after an entry, to that
- * entry, where it follows the entry's value on the line that value ends on, or for a collection,
- * on the line it starts on, which a rewrite writes as the entry's first. The slots of a collection
- * nested in it, recorded as that one closed, stay its own. A comment anywhere else, such as one
- * below the last entry or after the closing bracket of a collection that is an entry, has no slot,
- * and stays with the block entry the collection sits in.
+ * Where a comment inside a collection spread over lines, which opened on `opened`, belongs to one
+ * of its entries: on a line of its own, to the entry below it, and after an entry, to that entry.
+ * In a collection spread one entry to a line, that is where the comment follows the entry's value
+ * on the line that value ends on, or for a collection, on the line it starts on, which a rewrite
+ * writes as the entry's first. In one `wrapped` over lines, as PyYAML wraps one, an entry need not
+ * start a line or end one, so a comment after a line belongs to the entry whose value ends there,
+ * a collection's closing bracket included, where nothing but a comma follows it on that line: the
+ * last of the entries on it, rather than the first. The slots of a collection nested in it,
+ * recorded as that one closed, stay its own. A comment anywhere else, such as one below the last
+ * entry, after the closing bracket of a collection that is an entry of one spread one entry to a
+ * line, or after the bracket that closes a collection wrapped over lines on its last entry's line,
+ * has no slot, and stays with the block entry the collection sits in.
  */
-function slotComments(shape: FlowShape, opened: Line, state: State): void {
+function slotComments(shape: FlowShape, opened: Line, state: State, wrapped: boolean): void {
   const slot = (n: number, pointer: string, trailing: boolean): void => {
     if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
   };
   let previous = opened.n;
-  for (const { from, to, pointer, collection } of shape.entries) {
+  for (const [index, { from, to, pointer, collection }] of shape.entries.entries()) {
     if (pointer === undefined) return;
     for (let n = previous + 1; n < from.n; n += 1) slot(n, pointer, false);
-    slot(collection ? from.n : to.n, pointer, true);
+    if (!wrapped) slot(collection ? from.n : to.n, pointer, true);
+    else {
+      // What follows the entry, the next one or the closing bracket, has to start a later line.
+      const next = shape.entries[index + 1]?.from ?? shape.closed;
+      if (next !== undefined && next.n > to.n) slot(to.n, pointer, true);
+    }
     previous = to.n;
   }
 }
