@@ -8,6 +8,7 @@ describe("openai", () => {
   it("accepts a schema that follows every rule", () => {
     const schema = strictObject({
       name: { type: "string", pattern: "^@[a-z]+$" },
+      handle: { type: "string", minLength: 1, maxLength: 30 },
       email: { type: "string", format: "email" },
       unit: { type: ["string", "null"], enum: ["F", "C"] },
       temperature: { type: "number", minimum: -130, maximum: 130 },
@@ -239,9 +240,13 @@ describe("openai", () => {
   });
 
   it("undocumented-keyword warns instead of failing", () => {
-    const [finding] = findingsFor("openai", strictObject({ name: { type: "string", minLength: 1 } }));
+    const [finding] = findingsFor("openai", strictObject({ tags: { type: "array", items: { type: "string" }, uniqueItems: true } }));
     expect(finding?.ruleId).toBe("openai/undocumented-keyword");
     expect(finding?.severity).toBe("warn");
+  });
+
+  it("undocumented-keyword leaves minLength and maxLength alone, which the docs list for strings", () => {
+    expect(ids(strictObject({ code: { type: "string", minLength: 2, maxLength: 2 } }))).toEqual([]);
   });
 
   describe("nesting-depth", () => {
@@ -263,9 +268,34 @@ describe("openai", () => {
     });
   });
 
-  it("max-properties counts properties across the whole schema", () => {
-    const properties = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => [`p${i}`, { type: "string" }]));
-    expect(ids(strictObject(properties))).toEqual(["openai/max-properties"]);
+  describe("max-properties", () => {
+    const many = (count: number, prefix = "p"): Record<string, JsonSchema> =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`${prefix}${i}`, { type: "string" }]));
+
+    it("allows 5000 properties at the root and rejects 5001", () => {
+      expect(ids(strictObject(many(5000)))).toEqual([]);
+      const [finding] = findingsFor("openai", strictObject(many(5001)));
+      expect(finding?.ruleId).toBe("openai/max-properties");
+      expect(finding?.path).toBe("");
+    });
+
+    it("counts the properties of inline objects with the schema they sit in", () => {
+      expect(ids(strictObject({ ...many(1), nested: strictObject(many(5000, "n")) }))).toEqual(["openai/max-properties"]);
+    });
+
+    it("gives the root and each definition limits of their own, and counts a definition once", () => {
+      const schema = strictObject({ ...many(3000), a: { $ref: "#/$defs/big" }, b: { $ref: "#/$defs/big" } });
+      schema.$defs = { big: strictObject(many(4000)), other: strictObject(many(4000)) };
+      expect(ids(schema)).toEqual([]);
+    });
+
+    it("points at the definition that is over the limit", () => {
+      const schema = strictObject({ a: { $ref: "#/$defs/big" } });
+      schema.$defs = { big: strictObject(many(5001)) };
+      const [finding] = findingsFor("openai", schema);
+      expect(finding?.ruleId).toBe("openai/max-properties");
+      expect(finding?.path).toBe("/$defs/big");
+    });
   });
 
   describe("enum-limits", () => {
@@ -281,10 +311,30 @@ describe("openai", () => {
       expect(finding?.ruleId).toBe("openai/enum-limits");
       expect(finding?.path).toBe("/properties/a");
     });
+
+    it("counts every value toward the 250, and only the strings toward the 15,000", () => {
+      const strings = Array.from({ length: 200 }, (_, i) => `${i}`.padEnd(80, "x"));
+      expect(ids(strictObject({ a: { type: "string", enum: strings } }))).toEqual([]);
+      const mixed = [...strings, ...Array.from({ length: 51 }, (_, i) => i), null];
+      expect(ids(strictObject({ a: { type: ["string", "integer", "null"], enum: mixed } }))).toEqual(["openai/enum-limits"]);
+    });
+
+    it("measures the strings in Unicode code points", () => {
+      // 59 code points each, 14,809 in all, but 28,865 UTF-16 code units.
+      const values = Array.from({ length: 251 }, (_, i) => "\u{1f600}".repeat(56) + `${i}`.padStart(3, "0"));
+      expect(ids(strictObject({ a: { type: "string", enum: values } }))).toEqual([]);
+      expect(ids(strictObject({ a: { type: "string", enum: values.map((value) => `${value}xx`) } }))).toEqual(["openai/enum-limits"]);
+    });
   });
 
   it("string-budget adds up names, enum values, and const values", () => {
     const schema = strictObject({ a: { type: "string", const: "x".repeat(120_001) } });
     expect(ids(schema)).toEqual(["openai/string-budget"]);
+  });
+
+  it("string-budget measures in Unicode code points, not UTF-16 code units", () => {
+    // 60,001 code points, each of which takes two UTF-16 code units.
+    const schema = strictObject({ a: { type: "string", const: "\u{1f600}".repeat(60_001) } });
+    expect(ids(schema)).toEqual([]);
   });
 });

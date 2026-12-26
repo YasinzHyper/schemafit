@@ -27,9 +27,9 @@ Models: Structured Outputs (strict: true)
 | [`openai/unsupported-format`](#openaiunsupported-format) | error | String "format" must be one of the documented formats. |
 | [`openai/undocumented-keyword`](#openaiundocumented-keyword) | warn | Validation keywords absent from the documented per-type keyword lists. |
 | [`openai/nesting-depth`](#openainesting-depth) | error | A schema may have up to 10 levels of nesting. |
-| [`openai/max-properties`](#openaimax-properties) | error | A schema may have up to 5000 object properties in total. |
-| [`openai/enum-limits`](#openaienum-limits) | error | Up to 1000 enum values in total; an enum with more than 250 string values may total at most 15,000 characters. |
-| [`openai/string-budget`](#openaistring-budget) | error | Property names, definition names, enum values, and const values may total at most 120,000 characters. |
+| [`openai/max-properties`](#openaimax-properties) | error | The root schema and each definition may have up to 5000 object properties. |
+| [`openai/enum-limits`](#openaienum-limits) | error | Up to 1000 enum values in total; the string values of an enum with more than 250 values may total at most 15,000 code points. |
+| [`openai/string-budget`](#openaistring-budget) | error | Property names, definition names, and the string values of enum and const may total at most 120,000 Unicode code points. |
 
 ### openai/root-object
 
@@ -40,18 +40,18 @@ The root schema must be an object and must not use anyOf.
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/all-required
 
 Every key in "properties" must be listed in "required".
 
-> The fix keeps a property optional the way the docs do, by letting it be null: a "type" gains "null", an "anyOf" gains a { "type": "null" } branch, and a "$ref" is wrapped in an "anyOf" with one. An "enum" beside the type gains null too, as the docs' moderation example lists it, because the enum still applies beside a "type" array and would otherwise rule null out. Every enum in the docs sits beside a "type", so a bare "enum" is given the type its values share. A "const" is written as the "enum" of one value it stands for, the way the docs spell a literal, since null cannot be added to a "const". A property with no type to extend or derive, such as an "enum" whose values share none or a "const" holding an object, is required as it is, and the fix title names only the properties it made nullable.
+> The fix keeps a property optional the way the docs do, by letting it be null: a "type" gains "null", an "anyOf" gains a { "type": "null" } branch, and a "$ref" is wrapped in an "anyOf" with one. An "enum" beside the type gains null too, as the docs ask ("Include \"null\" in the type array and null in the enum array"), because the enum still applies beside a "type" array and would otherwise rule null out. Every enum in the docs sits beside a "type", so a bare "enum" is given the type its values share. A "const" is written as the "enum" of one value it stands for, the way the docs spell a literal, since null cannot be added to a "const". A property with no type to extend or derive, such as an "enum" whose values share none or a "const" holding an object, is required as it is, and the fix title names only the properties it made nullable.
 
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/additional-properties-false
 
@@ -60,18 +60,18 @@ Every object must set "additionalProperties": false.
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/unsupported-composition
 
 allOf, not, dependentRequired, dependentSchemas, if, then, and else are not supported.
 
-> Only "allOf" can be rewritten: the fix puts what the host and every branch say on one schema. Object branches contribute their properties, required keys, and descriptions; a branch that describes something else contributes its own constraint, narrowed to what the branches agree on — the types and enum values common to all of them, the larger of two lower bounds, the smaller of two upper bounds. A branch that is nothing but a "$ref" is inlined first, unless the definition it names refers back to itself, which cannot be inlined at all. A branch that carries a "$ref" beside other keywords is left alone, because there is nothing to inline and the reference would end up next to those keywords. A definition other subschemas also reference is copied rather than moved, and the fix title says so: the original stays for them, and the two are no longer one definition. The alternative is worse, because an untouched "allOf" is an error no fix can resolve, while a copy only costs size, which the property, nesting, and string-size rules measure again over the fixed schema. A definition the fix leaves with no references at all is removed, together with the "$defs" map it empties, because an orphan is not free: its name counts toward the 120,000-character string budget and its properties toward the 5000-property limit. Merging widens an "additionalProperties": false in a branch, which then no longer rejects the properties of its siblings — which is what a single strict object has to accept anyway. Branches that constrain the same thing differently — two "pattern"s, two "format"s, two properties of the same name — are left to be merged by hand, as are branches with no type or enum value in common, which accept nothing at all. "not", "if"/"then"/"else", "dependentRequired", and "dependentSchemas" carry no fix, because dropping them would change what the schema accepts.
+> Only "allOf" can be rewritten: the fix puts what the host and every branch say on one schema. Object branches contribute their properties, required keys, and descriptions; a branch that describes something else contributes its own constraint, narrowed to what the branches agree on — the types and enum values common to all of them, the larger of two lower bounds, the smaller of two upper bounds. A branch that is nothing but a "$ref" is inlined first, unless the definition it names refers back to itself, which cannot be inlined at all. A branch that carries a "$ref" beside other keywords is left alone, because there is nothing to inline and the reference would end up next to those keywords. A definition other subschemas also reference is copied rather than moved, and the fix title says so: the original stays for them, and the two are no longer one definition. The alternative is worse, because an untouched "allOf" is an error no fix can resolve, while a copy only costs size, which the property, nesting, and string-size rules measure again over the fixed schema. A definition the fix leaves with no references at all is removed, together with the "$defs" map it empties, because an orphan is not free: its name counts toward the 120,000-code-point string budget and its properties toward the 5000-property limit each definition has. Merging widens an "additionalProperties": false in a branch, which then no longer rejects the properties of its siblings — which is what a single strict object has to accept anyway. Branches that constrain the same thing differently — two "pattern"s, two "format"s, two properties of the same name — are left to be merged by hand, as are branches with no type or enum value in common, which accept nothing at all. "not", "if"/"then"/"else", "dependentRequired", and "dependentSchemas" carry no fix, because dropping them would change what the schema accepts.
 
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/no-one-of
 
@@ -82,7 +82,7 @@ Unions must use "anyOf"; "oneOf" is not supported.
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/unsupported-format
 
@@ -93,17 +93,17 @@ String "format" must be one of the documented formats.
 - Severity: **error**
 - Fixable: **yes**, with `--fix`
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/undocumented-keyword
 
 Validation keywords absent from the documented per-type keyword lists.
 
-> The docs enumerate the supported keywords for strings, numbers, and arrays. These keywords are not on those lists. minLength and maxLength are explicitly unsupported on fine-tuned models.
+> The docs enumerate the supported keywords for strings, numbers, and arrays. These keywords are not on those lists. patternProperties is named only among the keywords fine-tuned models additionally do not support, which suggests other models take it, but no list of supported keywords includes it, so it stays a warning.
 
 - Severity: **warn**
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/nesting-depth
 
@@ -113,31 +113,35 @@ A schema may have up to 10 levels of nesting.
 
 - Severity: **error**
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/max-properties
 
-A schema may have up to 5000 object properties in total.
+The root schema and each definition may have up to 5000 object properties.
+
+> Each count takes in the properties of the inline objects below the schema, and leaves out those of the definitions inside it, which are counted on their own. A definition is counted once, where it is defined, however many $refs use it.
 
 - Severity: **error**
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/enum-limits
 
-Up to 1000 enum values in total; an enum with more than 250 string values may total at most 15,000 characters.
+Up to 1000 enum values in total; the string values of an enum with more than 250 values may total at most 15,000 code points.
+
+> Every value counts toward the 1000 and the 250, null included; only string values count toward the 15,000 code points. The docs give the 1000 values "per schema" and, unlike the property limit, do not split them between the root and its definitions, so every enum in the document counts.
 
 - Severity: **error**
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ### openai/string-budget
 
-Property names, definition names, enum values, and const values may total at most 120,000 characters.
+Property names, definition names, and the string values of enum and const may total at most 120,000 Unicode code points.
 
 - Severity: **error**
 - Source: <https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas>
-- Last verified: 2026-11-25
+- Last verified: 2026-12-26
 
 ## Anthropic
 

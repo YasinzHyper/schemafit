@@ -11,7 +11,7 @@ describe("lint", () => {
     const { summary } = lint({ type: "string", minLength: 1 }, { providers: ["gemini", "openai"] });
     expect(summary).toEqual([
       { provider: "gemini", errors: 0, warnings: 1, compatible: true },
-      { provider: "openai", errors: 1, warnings: 1, compatible: false },
+      { provider: "openai", errors: 1, warnings: 0, compatible: false },
     ]);
   });
 

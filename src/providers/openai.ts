@@ -5,14 +5,20 @@ import { children, isJsonSchema, isObjectSchema, typesOf } from "../walk.js";
 import { additionalPropertiesFalse, allowedFormats, forbiddenKeywords, noOneOf as noOneOfRule } from "./shared.js";
 
 const SOURCE = "https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas";
-const VERIFIED = "2026-11-25";
+const VERIFIED = "2026-12-26";
 
 const MAX_NESTING_LEVELS = 10;
-const MAX_TOTAL_PROPERTIES = 5000;
+/** For the root schema and for each definition, which the docs limit separately. */
+const MAX_PROPERTIES = 5000;
 const MAX_TOTAL_ENUM_VALUES = 1000;
 const LARGE_ENUM_THRESHOLD = 250;
 const LARGE_ENUM_MAX_CHARS = 15_000;
 const MAX_STRING_BUDGET = 120_000;
+
+/** The length of a string in Unicode code points, the unit the docs measure the string limits in. */
+function codePoints(value: string): number {
+  return Array.from(value).length;
+}
 
 const SUPPORTED_FORMATS = [
   "date-time",
@@ -137,14 +143,15 @@ function replaceEntry(schema: JsonSchema, key: string, entries: JsonSchema): Jso
 
 /**
  * The same schema, also accepting null. This is how the docs keep a field optional
- * under strict mode: "You can denote optional fields by adding `null` as a `type` option."
+ * under strict mode: "To represent an optional value, keep the key in `required` and allow
+ * `null` as a value."
  * A schema with nothing to extend — an empty schema, an `enum` whose values share no type —
  * is returned unchanged, because there is no documented way to make it nullable.
  *
  * An `enum` beside the type gains `null` as well. It still applies beside a `type` array, so
  * `{ "type": ["string", "null"], "enum": ["F", "C"] }` allows "F" and "C" and nothing else to
- * a JSON Schema validator. The docs' moderation example lists it in both places:
- * `"type": ["string", "null"], "enum": ["violence", "sexual", "self_harm", null]`.
+ * a JSON Schema validator. The docs say to list it in both places: "Include `"null"` in the
+ * `type` array and `null` in the `enum` array."
  *
  * Every `enum` in the docs sits beside a `type`, so a bare one is given the type its values
  * share. A `const` is written as the `enum` of one value it stands for, which is how the docs
@@ -205,12 +212,13 @@ const allRequired: Rule = {
     notes:
       'The fix keeps a property optional the way the docs do, by letting it be null: a "type" gains "null", an ' +
       '"anyOf" gains a { "type": "null" } branch, and a "$ref" is wrapped in an "anyOf" with one. An "enum" beside ' +
-      'the type gains null too, as the docs\' moderation example lists it, because the enum still applies beside a ' +
-      '"type" array and would otherwise rule null out. Every enum in the docs sits beside a "type", so a bare ' +
-      '"enum" is given the type its values share. A "const" is written as the "enum" of one value it stands for, ' +
-      'the way the docs spell a literal, since null cannot be added to a "const". A property with no type to ' +
-      'extend or derive, such as an "enum" whose values share none or a "const" holding an object, is required as ' +
-      "it is, and the fix title names only the properties it made nullable.",
+      'the type gains null too, as the docs ask ("Include \\"null\\" in the type array and null in the enum ' +
+      'array"), because the enum still applies beside a "type" array and would otherwise rule null out. Every ' +
+      'enum in the docs sits beside a "type", so a bare "enum" is given the type its values share. A "const" is ' +
+      'written as the "enum" of one value it stands for, the way the docs spell a literal, since null cannot be ' +
+      'added to a "const". A property with no type to extend or derive, such as an "enum" whose values share ' +
+      'none or a "const" holding an object, is required as it is, and the fix title names only the properties it ' +
+      "made nullable.",
   }),
   fixable: true,
   check(ctx) {
@@ -467,8 +475,8 @@ const unsupportedComposition = forbiddenKeywords(
       'two are no longer one definition. The alternative is worse, because an untouched "allOf" is an error no fix ' +
       "can resolve, while a copy only costs size, which the property, nesting, and string-size rules measure again " +
       "over the fixed schema. A definition the fix leaves with no references at all is removed, together with the " +
-      '"$defs" map it empties, because an orphan is not free: its name counts toward the 120,000-character string ' +
-      "budget and its properties toward the 5000-property limit. Merging widens an " +
+      '"$defs" map it empties, because an orphan is not free: its name counts toward the 120,000-code-point string ' +
+      "budget and its properties toward the 5000-property limit each definition has. Merging widens an " +
       '"additionalProperties": false in a branch, which then no longer rejects the properties of its siblings — ' +
       "which is what a single strict object has to accept anyway. Branches that constrain the same thing " +
       'differently — two "pattern"s, two "format"s, two properties of the same name — are left to be merged by ' +
@@ -540,11 +548,10 @@ const undocumentedKeyword = forbiddenKeywords(
     summary: "Validation keywords absent from the documented per-type keyword lists.",
     notes:
       "The docs enumerate the supported keywords for strings, numbers, and arrays. These keywords are not on those lists. " +
-      "minLength and maxLength are explicitly unsupported on fine-tuned models.",
+      "patternProperties is named only among the keywords fine-tuned models additionally do not support, which " +
+      "suggests other models take it, but no list of supported keywords includes it, so it stays a warning.",
   }),
   [
-    "minLength",
-    "maxLength",
     "patternProperties",
     "propertyNames",
     "minProperties",
@@ -621,28 +628,60 @@ const nestingDepth: Rule = {
   },
 };
 
+/**
+ * The object properties of the root and of each definition, which the docs limit separately.
+ * A count takes in the properties of the inline objects below its schema and leaves out those
+ * of the definitions inside it; a definition is counted once, where it is defined, however
+ * many `$ref`s use it.
+ */
+function propertyCounts(root: JsonSchema): Array<{ path: string; count: number }> {
+  const definitions: Array<{ path: string; count: number }> = [];
+  const count = (schema: JsonSchema, path: string): number => {
+    let total = isJsonSchema(schema.properties) ? Object.keys(schema.properties).length : 0;
+    for (const child of children(schema, path)) {
+      const own = count(child.schema, child.path);
+      if (child.parentKeyword === "$defs" || child.parentKeyword === "definitions") {
+        definitions.push({ path: child.path, count: own });
+      } else {
+        total += own;
+      }
+    }
+    return total;
+  };
+  const rootCount = count(root, "");
+  return [{ path: "", count: rootCount }, ...definitions];
+}
+
 const maxProperties: Rule = {
   ...meta("max-properties", {
     severity: "error",
-    summary: `A schema may have up to ${MAX_TOTAL_PROPERTIES} object properties in total.`,
+    summary: `The root schema and each definition may have up to ${MAX_PROPERTIES} object properties.`,
+    notes:
+      "Each count takes in the properties of the inline objects below the schema, and leaves out those of the " +
+      "definitions inside it, which are counted on their own. A definition is counted once, where it is defined, " +
+      "however many $refs use it.",
   }),
   check(ctx) {
-    let total = 0;
-    for (const node of ctx.nodes) {
-      if (isJsonSchema(node.schema.properties)) total += Object.keys(node.schema.properties).length;
+    for (const { path, count } of propertyCounts(ctx.root)) {
+      if (count <= MAX_PROPERTIES) continue;
+      ctx.report({
+        path,
+        message: `${path === "" ? "The root schema" : "This definition"} declares ${count} object properties; the limit is ${MAX_PROPERTIES}.`,
+        hint: "Remove properties, or move part of the schema into a definition, which has a limit of its own.",
+      });
     }
-    if (total <= MAX_TOTAL_PROPERTIES) return;
-    ctx.report({
-      path: "",
-      message: `The schema declares ${total} object properties; the limit is ${MAX_TOTAL_PROPERTIES}.`,
-    });
   },
 };
 
 const enumLimits: Rule = {
   ...meta("enum-limits", {
     severity: "error",
-    summary: `Up to ${MAX_TOTAL_ENUM_VALUES} enum values in total; an enum with more than ${LARGE_ENUM_THRESHOLD} string values may total at most ${LARGE_ENUM_MAX_CHARS.toLocaleString("en-US")} characters.`,
+    summary: `Up to ${MAX_TOTAL_ENUM_VALUES} enum values in total; the string values of an enum with more than ${LARGE_ENUM_THRESHOLD} values may total at most ${LARGE_ENUM_MAX_CHARS.toLocaleString("en-US")} code points.`,
+    notes:
+      `Every value counts toward the ${MAX_TOTAL_ENUM_VALUES} and the ${LARGE_ENUM_THRESHOLD}, null included; only ` +
+      `string values count toward the ${LARGE_ENUM_MAX_CHARS.toLocaleString("en-US")} code points. The docs give the ` +
+      `${MAX_TOTAL_ENUM_VALUES} values "per schema" and, unlike the property limit, do not split them between the ` +
+      "root and its definitions, so every enum in the document counts.",
   }),
   check(ctx) {
     let total = 0;
@@ -652,11 +691,11 @@ const enumLimits: Rule = {
       total += values.length;
 
       const strings = values.filter((value): value is string => typeof value === "string");
-      const chars = strings.reduce((sum, value) => sum + value.length, 0);
-      if (strings.length > LARGE_ENUM_THRESHOLD && chars > LARGE_ENUM_MAX_CHARS) {
+      const chars = strings.reduce((sum, value) => sum + codePoints(value), 0);
+      if (values.length > LARGE_ENUM_THRESHOLD && chars > LARGE_ENUM_MAX_CHARS) {
         ctx.report({
           path: node.path,
-          message: `Enum has ${strings.length} string values totalling ${chars} characters; enums with more than ${LARGE_ENUM_THRESHOLD} values may total at most ${LARGE_ENUM_MAX_CHARS}.`,
+          message: `Enum has ${values.length} values whose strings total ${chars} code points; the strings of an enum with more than ${LARGE_ENUM_THRESHOLD} values may total at most ${LARGE_ENUM_MAX_CHARS}.`,
         });
       }
     }
@@ -672,24 +711,24 @@ const enumLimits: Rule = {
 const stringBudget: Rule = {
   ...meta("string-budget", {
     severity: "error",
-    summary: `Property names, definition names, enum values, and const values may total at most ${MAX_STRING_BUDGET.toLocaleString("en-US")} characters.`,
+    summary: `Property names, definition names, and the string values of enum and const may total at most ${MAX_STRING_BUDGET.toLocaleString("en-US")} Unicode code points.`,
   }),
   check(ctx) {
     let chars = 0;
     for (const { schema } of ctx.nodes) {
       for (const keyword of ["properties", "$defs", "definitions"]) {
         const map = schema[keyword];
-        if (isJsonSchema(map)) chars += Object.keys(map).reduce((sum, key) => sum + key.length, 0);
+        if (isJsonSchema(map)) chars += Object.keys(map).reduce((sum, key) => sum + codePoints(key), 0);
       }
       if (Array.isArray(schema.enum)) {
-        for (const value of schema.enum) if (typeof value === "string") chars += value.length;
+        for (const value of schema.enum) if (typeof value === "string") chars += codePoints(value);
       }
-      if (typeof schema.const === "string") chars += schema.const.length;
+      if (typeof schema.const === "string") chars += codePoints(schema.const);
     }
     if (chars <= MAX_STRING_BUDGET) return;
     ctx.report({
       path: "",
-      message: `Names and enum/const values total ${chars} characters; the limit is ${MAX_STRING_BUDGET}.`,
+      message: `Names and enum/const values total ${chars} code points; the limit is ${MAX_STRING_BUDGET}.`,
     });
   },
 };

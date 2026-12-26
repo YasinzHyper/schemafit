@@ -10,7 +10,7 @@
 Structured outputs and strict tool calling promise JSON that always matches your schema. The catch: every provider accepts a *different subset* of JSON Schema, and the schema that Zod or Pydantic generates for you is usually in none of them.
 
 - OpenAI rejects optional properties. Anthropic allows them, but only 24 per request.
-- Anthropic rejects `minimum` and `maxLength`. OpenAI and Gemini accept `minimum`.
+- Anthropic rejects `minimum` and `maxLength`. OpenAI accepts both, and Gemini accepts `minimum`.
 - OpenAI and Gemini handle recursive schemas. Anthropic rejects them.
 - `"format": "uri"` works on Anthropic, fails on OpenAI.
 - Gemini accepts `maxLength`, `uniqueItems`, and `allOf`, then ignores them without a word, so the constraint silently does nothing.
@@ -22,7 +22,7 @@ $ npx schemafit examples/ticket.json
 
 examples/ticket.json
 
-  OpenAI     ✖ 5 errors, 3 warnings
+  OpenAI     ✖ 5 errors, 1 warning
     error  #/properties/reporter  openai/all-required
            Properties missing from "required": website.
            fix: Add them to "required". To keep a field optional, make it nullable: "type": ["string", "null"].
@@ -259,12 +259,11 @@ ticket.openai.json
   fixed  #  openai/additional-properties-false
          Set "additionalProperties": false.
 
-  OpenAI  ⚠ compatible, 3 warnings
+  OpenAI  ⚠ compatible, 1 warning
   No automatic rewrite for these; the hint says what to change.
-    warn   #/properties/title  openai/undocumented-keyword
-           "minLength" is not documented as supported and may be rejected.
-           fix: Remove "minLength" and state the constraint in "description".
-    ...
+    warn   #/properties/tags  openai/undocumented-keyword
+           "uniqueItems" is not documented as supported and may be rejected.
+           fix: Remove "uniqueItems" and state the constraint in "description".
 ```
 
 - One file at a time unless you pass `--write`, and as many providers as you select. With no `--provider`, `--fix` rewrites for all of them at once and you get the most portable schema the rules can reach — the one every provider accepts. That costs the constraints only some of them support: a `minimum` OpenAI would have kept goes, because Anthropic does not take it. Name the providers you actually ship to and `--fix` keeps everything the rest of them would have rejected.
@@ -311,14 +310,14 @@ The short version of [the full rule list](docs/rules.md):
 | `additionalProperties: false` | required | required | optional |
 | Recursive schemas | ✔ | ✖ | ✔ |
 | `minimum` / `maximum` | ✔ | ✖ | ✔ |
-| `minLength` / `maxLength` | undocumented | ✖ | ⚠ accepted, then stripped |
+| `minLength` / `maxLength` | ✔ | ✖ | ⚠ accepted, then stripped |
 | `maxItems` | ✔ | ✖ (`minItems` 0 or 1 only) | ✔ |
 | `pattern` | ✔ | ✔ no lookarounds, backreferences, `\b` | undocumented |
 | `allOf` | ✖ | ✔ but of two or more, none may hold `$ref`, `anyOf`, `allOf` | ⚠ accepted, then ignored |
 | `oneOf` | ✖ use `anyOf` | ✖ use `anyOf` | ⚠ treated as `anyOf` |
 | `not` | ✖ | ✖ | undocumented |
 | `format: "uri"` | ✖ | ✔ | undocumented |
-| Size limits | 5000 properties, 10 levels, 1000 enum values | per request: 20 strict tools, 24 optional and 16 union parameters | "very large" schemas rejected |
+| Size limits | 5000 properties at the root and in each definition, 10 levels, 1000 enum values | per request: 20 strict tools, 24 optional and 16 union parameters | "very large" schemas rejected |
 
 ### Errors and warnings
 

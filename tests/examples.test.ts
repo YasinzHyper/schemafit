@@ -32,14 +32,9 @@ const REMAINING: Record<string, Record<Selection, readonly string[]>> = {
     all: [],
   },
   "invoice-tool.json": {
-    // "minLength" / "maxLength" on the country code, left in the copy the merge made and in the
-    // definition it was copied from: undocumented rather than rejected, so no fix drops them.
-    openai: [
-      "warn openai/undocumented-keyword /$defs/address/properties/country",
-      "warn openai/undocumented-keyword /$defs/address/properties/country",
-      "warn openai/undocumented-keyword /properties/billing_address/properties/country",
-      "warn openai/undocumented-keyword /properties/billing_address/properties/country",
-    ],
+    // The "minLength" and "maxLength" on the country code are documented string keywords, so
+    // they stay, in the copy the merge made and in the definition it was copied from.
+    openai: [],
     anthropic: [],
     // The two "allOf"s, which the Gemini API ignores and only the OpenAI rule carries the merge
     // for. The country code's length constraints, which the Gemini API strips, move into its
@@ -52,13 +47,9 @@ const REMAINING: Record<string, Record<Selection, readonly string[]>> = {
     all: [],
   },
   "ticket.json": {
-    // "minLength", "maxLength", "uniqueItems": undocumented rather than rejected, so dropping
-    // the constraint would give one up for nothing.
-    openai: [
-      "warn openai/undocumented-keyword /properties/tags",
-      "warn openai/undocumented-keyword /properties/title",
-      "warn openai/undocumented-keyword /properties/title",
-    ],
+    // "uniqueItems": undocumented rather than rejected, so dropping the constraint would give
+    // one up for nothing. The title's "minLength" and "maxLength" are documented, and stay.
+    openai: ["warn openai/undocumented-keyword /properties/tags"],
     // Recursion needs a different schema, not a rewrite; two enum values that differ only in
     // case need a name only their author can choose.
     anthropic: [
@@ -83,15 +74,11 @@ const REMAINING: Record<string, Record<Selection, readonly string[]>> = {
   // left non-strict. The round trip fixes both, because it goes straight at the schemas; what
   // the CLI reports on by default is the strict one alone.
   "chat-request.json": {
-    // "minLength", "maxLength", "uniqueItems" on the non-strict tool: undocumented rather than
-    // rejected, so no fix drops them — which is the whole reason that tool is not sent strictly.
-    openai: [
-      "warn openai/undocumented-keyword /properties/message",
-      "warn openai/undocumented-keyword /properties/message",
-      "warn openai/undocumented-keyword /properties/tags",
-    ],
+    // "uniqueItems" on the non-strict tool: undocumented rather than rejected, so no fix drops
+    // it. Its "minLength" and "maxLength" are documented string keywords.
+    openai: ["warn openai/undocumented-keyword /properties/tags"],
     anthropic: [],
-    // The Gemini API strips those three, so its fix moves them into the description.
+    // The Gemini API strips all three, so its fix moves them into the description.
     gemini: [],
     // The Anthropic fixes already removed the keywords OpenAI only warns about.
     all: [],
@@ -107,14 +94,14 @@ const REMAINING: Record<string, Record<Selection, readonly string[]>> = {
   // An MCP `tools/list` response as it arrives on the wire, inside its JSON-RPC envelope. The
   // rewrites reach the tools through it and put them back in it, so the envelope round-trips.
   "mcp-tools-list.json": {
-    // "maxLength" on the note title: undocumented rather than rejected, so no fix drops it.
-    openai: ["warn openai/undocumented-keyword /properties/title"],
+    // The "maxLength" on the note title is a documented string keyword, and stays.
+    openai: [],
     anthropic: [],
     // "maxLength" moves into the description, since the Gemini API strips it; the format, which
     // is merely undocumented there, stays.
     gemini: ["warn gemini/undocumented-format /properties/source"],
     // The Anthropic fixes dropped "maxLength" and the OpenAI one dropped "format": "uri", so
-    // the keywords the other two only warn about are gone by the time Gemini's rules see them.
+    // the keywords Gemini only warns about are gone by the time its rules see them.
     all: [],
   },
   // Tool definitions kept in YAML, which is read exactly like the JSON ones. Anthropic's
