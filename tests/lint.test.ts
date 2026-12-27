@@ -8,7 +8,7 @@ const example = (name: string): unknown =>
 
 describe("lint", () => {
   it("summarizes each selected provider, in the order given", () => {
-    const { summary } = lint({ type: "string", minLength: 1 }, { providers: ["gemini", "openai"] });
+    const { summary } = lint({ type: "array", items: { type: "string" }, uniqueItems: true }, { providers: ["gemini", "openai"] });
     expect(summary).toEqual([
       { provider: "gemini", errors: 0, warnings: 1, compatible: true },
       { provider: "openai", errors: 1, warnings: 1, compatible: false },
