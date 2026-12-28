@@ -54,11 +54,20 @@ interface State {
   /** The comments found after a quoted scalar closed on a line of `content`, or between flow entries. */
   comments: Map<number, string>;
   /**
-   * The lines inside a flow collection spread one entry to a line where a comment belongs to one of
-   * its entries, with the entry and whether a comment there goes after it, as `YamlComment` says:
-   * one after it where the line holds the entry, and one above it where the line holds nothing else.
+   * The lines inside a flow collection spread one entry to a line or wrapped over lines where a
+   * comment belongs to one of its entries, with the entry and whether a comment there goes after
+   * it, as `YamlComment` says: one after it where the line holds the entry, and one above it where
+   * the line holds nothing else.
    */
   slots: Map<number, Pick<YamlComment, "pointer" | "trailing">>;
+  /**
+   * The flow collections wrapped over lines read so far, with the line each opened on and its
+   * entries, whose `slots` are worked out once every collection has been read, since which entry
+   * a comment after a line belongs to depends on the collections nested in them and around them.
+   */
+  wrapped: Array<{ pointer: string; opened: Line; entries: FlowShape["entries"] }>;
+  /** How many flow entries have started or ended so far, which orders those on a line. */
+  events: number;
   /** The JSON Pointer of each mapping entry and sequence item, by the line it starts on. */
   entries: Map<number, string>;
   /** The line the document's value starts on, past a `---` above it. Undefined for an empty document. */
@@ -190,7 +199,8 @@ export function parseYaml(text: string): unknown {
  * A comment of a YAML document, and the node it belongs to, so a rewrite can write it back
  * there. A comment on a line of its own belongs to the entry below it, and one after a value to
  * the entry that value belongs to, an entry of a flow collection spread one entry to a line
- * included.
+ * included. Inside a flow collection wrapped over lines, a comment on a line of its own belongs to
+ * the entry that starts the line below it, and one after a line to the entry that ends last on it.
  */
 export interface YamlComment {
   line: number;
@@ -472,6 +482,8 @@ export function readYaml(text: string): {
     content: new Set(),
     comments: new Map(),
     slots: new Map(),
+    wrapped: [],
+    events: 0,
     entries: new Map(),
     at: "",
     sequences: new Map(),
@@ -484,6 +496,7 @@ export function readYaml(text: string): {
     separators: { tight: 0, spaced: 0 },
   };
   const value = parseDocument(state);
+  slotWrapped(state);
   const found = state.lines.flatMap(({ n, raw, text: content, comment, remark }) => {
     const after = state.comments.get(n);
     if (after !== undefined) return [{ n, remark: after, own: false }];
@@ -1329,10 +1342,20 @@ interface FlowKey {
  * An entry is `held` where a rewrite can write it on the lines the file did: one on a single line,
  * and a collection wrapped over lines or a plain or quoted scalar spread over them that opens on
  * the line the entry starts on, recorded as such. Each entry has the JSON Pointer of its value
- * where the collection has one, and says whether that value is a collection with something in it.
+ * where the collection has one, says whether that value is a collection with something in it, and
+ * when it `started` and `ended` among the flow entries of the document, nested ones included.
  */
 interface FlowShape {
-  entries: Array<{ column: number | undefined; from: Line; to: Line; held: boolean; pointer?: string; collection: boolean }>;
+  entries: Array<{
+    column: number | undefined;
+    from: Line;
+    to: Line;
+    held: boolean;
+    pointer?: string;
+    collection: boolean;
+    started: number;
+    ended: number;
+  }>;
   close?: number;
   /** The line its closing bracket is on. */
   closed?: Line;
@@ -1375,6 +1398,7 @@ function recordFlow<T extends object>(
   if (wrap !== undefined) {
     flow.wrap = wrap;
     state?.held.add(at);
+    state?.wrapped.push({ pointer: at, opened: line, entries: shape.entries });
   }
   // Ahead of the collections nested in it, which were recorded as they closed, so the list
   // keeps the order the file writes them in.
@@ -1402,6 +1426,50 @@ function slotComments(shape: FlowShape, opened: Line, state: State): void {
     slot(collection ? from.n : to.n, pointer, true);
     previous = to.n;
   }
+}
+
+/**
+ * Where a comment inside a collection wrapped over lines belongs to one of its entries, once every
+ * collection has been read: on a line of its own, to the entry that starts the line below it, and
+ * after a line, to the entry that ends last on that line, at whatever depth, where no entry opens
+ * after it there to run on below. A rewrite writes such a comment at the end of the line its entry
+ * ends on, and starts the next entry on a line of its own. A comment after an opening bracket that
+ * ends its line, such as the `enum: [` PyYAML leaves at the end of a line, or after a closing
+ * bracket on a line of its own, has no slot, and neither has one in a collection wrapped inside a
+ * collection spread one entry to a line, which keeps the slots it has: they stay with the block
+ * entry the collection sits in.
+ */
+function slotWrapped(state: State): void {
+  const spread = state.flows.filter(({ spread }) => spread !== undefined).map(({ pointer }) => `${pointer}/`);
+  const wrapped = state.wrapped.filter(({ pointer }) => !spread.some((outer) => pointer.startsWith(outer)));
+  const slot = (n: number, pointer: string, trailing: boolean): void => {
+    if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
+  };
+  for (const { opened, entries } of wrapped) {
+    let previous = opened.n;
+    for (const { from, to, pointer } of entries) {
+      if (pointer === undefined) break;
+      for (let n = previous + 1; n < from.n; n += 1) slot(n, pointer, false);
+      previous = to.n;
+    }
+  }
+  const entries = wrapped.flatMap(({ entries }) => entries);
+  const last = new Map<number, FlowShape["entries"][number]>();
+  for (const entry of entries) {
+    if ((last.get(entry.to.n)?.ended ?? 0) < entry.ended) last.set(entry.to.n, entry);
+  }
+  for (const [n, { pointer, ended }] of last) {
+    const opens = entries.some(({ from, started }) => from.n === n && started > ended);
+    if (pointer !== undefined && !opens) slot(n, pointer, true);
+  }
+}
+
+/** The next step in the order the flow entries of the document start and end in. */
+function tick(scanner: Scanner): number {
+  const state = scanner.more?.state;
+  if (state === undefined) return 0;
+  state.events += 1;
+  return state.events;
 }
 
 /** Whether a value is a collection with something in it, which an empty `[]` or `{}` is not. */
@@ -1501,11 +1569,13 @@ function parseFlowSequence(scanner: Scanner, at?: string, shape?: FlowShape): un
     const from = scanner.line;
     const column = startsLine(scanner) ? from.indent : undefined;
     const pointer = at === undefined ? undefined : joinPointer(at, items.length);
+    const started = tick(scanner);
     const item = parseFlowNode(scanner, true, pointer);
     items.push(item);
     const before = scanner.line;
     const held = before === from || heldOver(scanner, pointer);
-    shape?.entries.push({ column, from, to: before, held, ...(pointer === undefined ? {} : { pointer }), collection: isCollection(item) });
+    const collection = isCollection(item);
+    shape?.entries.push({ column, from, to: before, held, ...(pointer === undefined ? {} : { pointer }), collection, started, ended: tick(scanner) });
     skipSeparation(scanner);
     const char = scanner.text[scanner.pos];
     if (char === "]") closeShape(shape, scanner, false);
@@ -1535,6 +1605,7 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     skipSeparation(scanner);
     const from = scanner.line;
     const start = startsLine(scanner) ? { line: from, column: from.indent } : undefined;
+    const started = tick(scanner);
     const keyStart = scanner.pos;
     const key = parseFlowKey(scanner);
     noteSeparator(scanner);
@@ -1551,7 +1622,8 @@ function parseFlowMapping(scanner: Scanner, at?: string, shape?: FlowShape): Rec
     mapping[key] = item;
     const before = scanner.line;
     const held = before === from || (opens === from && heldOver(scanner, pointer));
-    shape?.entries.push({ column: start?.column, from, to: before, held, ...(pointer === undefined ? {} : { pointer }), collection: isCollection(item) });
+    const collection = isCollection(item);
+    shape?.entries.push({ column: start?.column, from, to: before, held, ...(pointer === undefined ? {} : { pointer }), collection, started, ended: tick(scanner) });
     skipSeparation(scanner);
     const char = scanner.text[scanner.pos];
     if (char === "}") closeShape(shape, scanner, false);
