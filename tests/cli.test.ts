@@ -1976,6 +1976,59 @@ additionalProperties: false
 `);
   });
 
+  it("--fix --write keeps the comments inside flow collections PyYAML wrapped over lines on the lines of their entries", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=None) writes, with comments added by hand.
+    await writeFile(
+      file,
+      `type: object
+properties:
+  category:
+    type: string
+    enum: [billing, outage, feature-request, # the common ones
+      # the rest, rarely picked
+      account, security, integrations, performance, other]
+  address: {$ref: '#/$defs/addr', # where it ships
+    description: Shipping address}
+  status:
+    anyOf: [{type: string}, # free text
+      {type: integer}] # a code
+required: [category, # always asked for
+  status]
+$defs:
+  addr: {type: object, properties: {street: {type: string}, # one line
+      city: {type: string}}, required: [street, city]}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // Each comment stays on the line of its entry, the one on the $ref inside the anyOf it is wrapped in.
+    expect(await readFile(file, "utf8")).toBe(`type: object
+properties:
+  category:
+    type: string
+    enum: [billing, outage, feature-request, # the common ones
+      # the rest, rarely picked
+      account, security, integrations, performance, other]
+  address: {anyOf: [{$ref: '#/$defs/addr'}, # where it ships
+      {type: 'null'}],
+    description: Shipping address}
+  status:
+    anyOf: [{type: string}, # free text
+      {type: integer}] # a code
+required: [category, # always asked for
+  status, address]
+$defs:
+  addr: {type: object, properties: {street: {type: string}, # one line
+      city: {type: string}}, required: [street, city],
+    additionalProperties: false}
+additionalProperties: false
+`);
+  });
+
   it("--fix --write carries a comment on a const over to the enum it is written as, and types a bare enum", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");

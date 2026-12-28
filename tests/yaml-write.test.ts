@@ -854,6 +854,115 @@ required:
 `);
   });
 
+  it("keeps a comment inside a flow collection wrapped over lines on the line of the entry it belongs to", () => {
+    // What yaml.safe_dump(schema, default_flow_style=None) writes, with comments added by hand.
+    const text = `properties:
+  category:
+    type: string
+    enum: [billing, outage, feature-request, # the common ones
+      # the rest
+      account, security, integrations]
+  status:
+    anyOf: [{type: string}, # free text
+      {type: integer}] # a code
+required: [category, # always asked for
+  status]
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    // An entry a comment follows ends its line, whatever a fix adds after it.
+    const schema = value as { properties: { status: { anyOf: unknown[] } }; required: string[] };
+    schema.properties.status.anyOf.push({ type: "null" });
+    schema.required.push("priority");
+    expect(stringifyYaml(schema, attached, [], layout)).toBe(`properties:
+  category:
+    type: string
+    enum: [billing, outage, feature-request, # the common ones
+      # the rest
+      account, security, integrations]
+  status:
+    anyOf: [{type: string}, # free text
+      {type: integer}, # a code
+      {type: "null"}]
+required: [category, # always asked for
+  status, priority]
+`);
+  });
+
+  it("starts a line of a wrapped collection below a comment above its entry, wherever the file started its lines", () => {
+    const { layout, attached } = readYaml(`link: {type: string, format: uri,
+  # shown to the agent
+  description: A link to the ticket}
+`);
+    // Taking the format out moves the description to the index of the entry the file started its
+    // second line with, so the line is started below the comment instead.
+    const value = { link: { type: "string", description: "A link to the ticket" } };
+    expect(stringifyYaml(value, attached, [], layout)).toBe(`link: {type: string,
+  # shown to the agent
+  description: A link to the ticket}
+`);
+  });
+
+  it("keeps the comments inside collections wrapped inside each other on their lines, and starts a line after the entry one follows", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const text = `{type: object, properties: {status: {type: string}, # what it is now
+    # who has it
+    assignee: {type: string}}, required: [status]} # strict
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    // `required` is no longer what ends last on its line, so what follows it starts the next one.
+    // The longer `required` no longer fits after `assignee` within the file's longest line either.
+    const fixed = { ...(value as object), required: ["status", "assignee"], additionalProperties: false };
+    expect(stringifyYaml(fixed, attached, [], layout)).toBe(`{type: object, properties: {status: {type: string}, # what it is now
+    # who has it
+    assignee: {type: string}},
+  required: [status, assignee], # strict
+  additionalProperties: false}
+`);
+  });
+
+  it("wraps a collection inside one wrapped over lines that holds a commented entry, to give the comment a line", () => {
+    // The anyOf the fix for openai/all-required wraps a $ref in, with the comment on the $ref moved into it.
+    const { layout } = readYaml(`properties: {addr: {$ref: '#/$defs/addr', # where it ships
+    description: Shipping address}, name: {type: string}}
+`);
+    const value = {
+      properties: { addr: { anyOf: [{ $ref: "#/$defs/addr" }, { type: "null" }], description: "Shipping address" }, name: { type: "string" } },
+    };
+    const comment = { line: 1, text: "# where it ships", pointer: "/properties/addr/anyOf/0/$ref", trailing: true };
+    // The description still starts the line the file started it.
+    expect(stringifyYaml(value, [comment], [], layout)).toBe(`properties: {addr: {anyOf: [{$ref: '#/$defs/addr'}, # where it ships
+      {type: 'null'}],
+    description: Shipping address}, name: {type: string}}
+`);
+  });
+
+  it("puts a comment after a wrapped collection's key above it where the collection's first line ends with a comment of its own", () => {
+    const { value, attached, layout } = readYaml(`anyOf: [{type: string}, # strings
+  {type: integer}
+  ] # done
+`);
+    // The comment after the closing bracket belongs to no entry of the collection, and one line holds one comment.
+    expect(stringifyYaml(value, attached, [], layout)).toBe(`# done
+anyOf: [{type: string}, # strings
+  {type: integer}
+  ]
+`);
+  });
+
+  it("writes in block style, with its comments, a collection wrapped over lines that would close under its key in a block mapping", () => {
+    const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
+    const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };
+    const comments = [{ line: 2, text: "# shown", pointer: "/required/1", trailing: true }];
+    // One line, as such a collection goes without a comment, would have no room for this one.
+    expect(stringifyYaml({ type: "object", required: ["id", "name"] }, comments, [], layout)).toBe(`type: object
+required:
+  - id
+  - name # shown
+`);
+  });
+
   it("writes in block style a collection spread over lines that would close under its key in a block mapping", () => {
     // Inside a JSON document a closing bracket may sit under its key, and in a block mapping it may not.
     const json = { entries: 2, close: 0, trailing: false };

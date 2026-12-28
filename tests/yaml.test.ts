@@ -723,8 +723,9 @@ three:
       { line: 1, text: "# The tools.", pointer: "/0", trailing: false },
       { line: 2, text: "# the first", pointer: "/0", trailing: true },
       { line: 3, text: "# its schema", pointer: "/0/schema", trailing: false },
-      { line: 5, text: "# one", pointer: "/0/schema/enum", trailing: true },
-      { line: 6, text: "# two", pointer: "/0/schema/enum", trailing: false },
+      // The enum is wrapped over lines, so these go with its entries.
+      { line: 5, text: "# one", pointer: "/0/schema/enum/0", trailing: true },
+      { line: 6, text: "# two", pointer: "/0/schema/enum/1", trailing: false },
       { line: 9, text: "# after the quote", pointer: "/0/schema/title", trailing: true },
       { line: 10, text: "# The end.", pointer: null, trailing: false },
     ]);
@@ -758,6 +759,51 @@ three:
     ]);
   });
 
+  it("attaches a comment inside a flow collection wrapped over lines to the entry below it, or the entry that ends last on its line", () => {
+    // What yaml.safe_dump(schema, default_flow_style=None) writes, with comments added by hand.
+    const { attached } = readYaml(`properties:
+  category: {type: string, enum: [billing, outage, # the common ones
+      # the rest
+      account, other]}
+  status:
+    anyOf: [{type: string}, {type: integer}, # numbers
+      {type: "null"}
+      ] # after the bracket
+required: [category, # always
+  status] # last
+`);
+    expect(attached).toEqual([
+      { line: 2, text: "# the common ones", pointer: "/properties/category/enum/1", trailing: true },
+      { line: 3, text: "# the rest", pointer: "/properties/category/enum/2", trailing: false },
+      { line: 6, text: "# numbers", pointer: "/properties/status/anyOf/1", trailing: true },
+      // No entry ends on the line of a closing bracket that starts it, so this stays with the key.
+      { line: 8, text: "# after the bracket", pointer: "/properties/status/anyOf", trailing: true },
+      { line: 9, text: "# always", pointer: "/required/0", trailing: true },
+      { line: 10, text: "# last", pointer: "/required/1", trailing: true },
+    ]);
+  });
+
+  it("attaches a comment after a line of collections wrapped inside each other to what ends last on it, and not past an entry that opens there", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const { attached } = readYaml(`{type: object, properties: {status: {type: string}, # what it is now
+    # who has it
+    assignee: {type: string}}, required: [status]} # strict
+`);
+    expect(attached).toEqual([
+      { line: 1, text: "# what it is now", pointer: "/properties/status", trailing: true },
+      { line: 2, text: "# who has it", pointer: "/properties/assignee", trailing: false },
+      // `required` ends after `assignee` on its line, and `properties` with it.
+      { line: 3, text: "# strict", pointer: "/required", trailing: true },
+    ]);
+    // `required` opens after `properties` ends on line 1 and runs on below, so the comment after its
+    // bracket belongs to no entry and goes to the end, as it did.
+    expect(
+      readYaml(`{properties: {street: {type: string}}, required: [ # keys
+    street], type: object}
+`).attached,
+    ).toEqual([{ line: 1, text: "# keys", pointer: null, trailing: false }]);
+  });
+
   it("attaches a comment inside a document spread one entry to a line to its entries, where it went to the end of the file", () => {
     const { attached } = readYaml(`{
   # what it is
@@ -783,7 +829,8 @@ three:
     expect(attached).toEqual([
       { line: 1, text: "# Generated; do not edit.", pointer: "", trailing: false },
       { line: 4, text: "# The schema.", pointer: "", trailing: false },
-      { line: 6, text: "# after it", pointer: null, trailing: false },
+      // The document is wrapped over lines, so this goes with the entry that ends last on its line.
+      { line: 6, text: "# after it", pointer: "/properties", trailing: true },
       { line: 7, text: "# The end.", pointer: null, trailing: false },
     ]);
     expect(blanks).toEqual([{ line: 2, pointer: "" }]);
