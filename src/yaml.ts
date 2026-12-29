@@ -59,7 +59,7 @@ interface State {
    * it, as `YamlComment` says: one after it where the line holds the entry, and one above it where
    * the line holds nothing else.
    */
-  slots: Map<number, Pick<YamlComment, "pointer" | "trailing">>;
+  slots: Map<number, Pick<YamlComment, "pointer" | "trailing" | "bracket">>;
   /**
    * The flow collections wrapped over lines read so far, with the line each opened on and its
    * entries, whose `slots` are worked out once every collection has been read, since which entry
@@ -200,7 +200,8 @@ export function parseYaml(text: string): unknown {
  * there. A comment on a line of its own belongs to the entry below it, and one after a value to
  * the entry that value belongs to, an entry of a flow collection spread one entry to a line
  * included. Inside a flow collection wrapped over lines, a comment on a line of its own belongs to
- * the entry that starts the line below it, and one after a line to the entry that ends last on it.
+ * the entry that starts the line below it, one after a line to the entry that ends last on it, and
+ * one after an opening bracket that ends its line to the collection that bracket opens.
  */
 export interface YamlComment {
   line: number;
@@ -217,6 +218,14 @@ export interface YamlComment {
    * of a plain or quoted scalar spread over lines — rather than on a line of its own above it.
    */
   trailing: boolean;
+  /**
+   * Set where it goes after the opening bracket of the flow collection at `pointer`, which ends
+   * its line, rather than after or above the entry: the `notes: {` or `required: [` PyYAML leaves
+   * at the end of a line once a collection wrapped over lines has run past 80 columns, the `{` a
+   * document written as one flow collection opens with, or the `[` below its key. A comment after
+   * an opening bracket on the line a block entry starts on is that entry's own, and has none.
+   */
+  bracket?: "opening";
 }
 
 /**
@@ -574,8 +583,9 @@ function holdsScalarList(value: unknown): boolean {
  * Where each comment belongs: one on a line of its own to the first entry below it, and one
  * after a value to the entry whose line it is on, or whose value runs on to that line. An entry
  * holds one comment after it, so a second one after the same entry goes above it instead. A
- * comment inside a flow collection belongs to one of its entries where it sits in one of the
- * collection's `slots`, and to the block entry the collection sits in otherwise.
+ * comment inside a flow collection belongs to one of its entries, or to a collection whose opening
+ * bracket it follows, where it sits in one of the collection's `slots`, and to the block entry the
+ * collection sits in otherwise.
  */
 function attach(found: ReadonlyArray<{ n: number; remark: string; own: boolean }>, starts: readonly number[], state: State): YamlComment[] {
   const trailed = new Set<string>();
@@ -1434,18 +1444,23 @@ function slotComments(shape: FlowShape, opened: Line, state: State): void {
  * after a line, to the entry that ends last on that line, at whatever depth, where no entry opens
  * after it there to run on below. A rewrite writes such a comment at the end of the line its entry
  * ends on, and starts the next entry on a line of its own. A comment after an opening bracket that
- * ends its line, such as the `enum: [` PyYAML leaves at the end of a line, or after a closing
- * bracket on a line of its own, has no slot, and neither has one in a collection wrapped inside a
+ * ends its line, such as the `enum: [` PyYAML leaves at the end of a line, belongs to the
+ * collection the bracket opens, which a rewrite opens at the end of a line again, unless a block
+ * entry starts on that line and so has the comment for its own. A comment after a closing bracket
+ * on a line of its own has no slot, and neither has one in a collection wrapped inside a
  * collection spread one entry to a line, which keeps the slots it has: they stay with the block
  * entry the collection sits in.
  */
 function slotWrapped(state: State): void {
   const spread = state.flows.filter(({ spread }) => spread !== undefined).map(({ pointer }) => `${pointer}/`);
   const wrapped = state.wrapped.filter(({ pointer }) => !spread.some((outer) => pointer.startsWith(outer)));
-  const slot = (n: number, pointer: string, trailing: boolean): void => {
-    if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing });
+  const slot = (n: number, pointer: string, trailing: boolean, bracket?: YamlComment["bracket"]): void => {
+    if (!state.slots.has(n)) state.slots.set(n, { pointer, trailing, ...(bracket === undefined ? {} : { bracket }) });
   };
-  for (const { opened, entries } of wrapped) {
+  for (const { pointer: at, opened, entries } of wrapped) {
+    // Its first entry starts below the line it opens on, so its opening bracket ends that line.
+    const opens = entries[0] !== undefined && entries[0].from.n > opened.n;
+    if (opens && !state.entries.has(opened.n)) slot(opened.n, at, true, "opening");
     let previous = opened.n;
     for (const { from, to, pointer } of entries) {
       if (pointer === undefined) break;

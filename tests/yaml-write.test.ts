@@ -951,6 +951,62 @@ anyOf: [{type: string}, # strings
 `);
   });
 
+  it("keeps a comment after an opening bracket that ends its line inside a wrapped collection after that bracket, whatever a fix adds", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const text = `{ # the ticket
+  type: object, properties: {category: {type: string, enum: [billing, outage]}, notes: { # free text
+      type: string}}, required: [category]}
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    // What the fixes for openai/all-required and openai/additional-properties-false make of it.
+    const schema = value as { properties: { notes: { type: unknown } }; required: string[] };
+    schema.properties.notes.type = ["string", "null"];
+    schema.required.push("notes");
+    expect(stringifyYaml({ ...schema, additionalProperties: false }, attached, [], layout)).toBe(`{ # the ticket
+  type: object, properties: {category: {type: string, enum: [billing, outage]}, notes: { # free text
+      type: [string, "null"]}}, required: [category, notes],
+  additionalProperties: false}
+`);
+  });
+
+  it("keeps a comment after the opening bracket of a wrapped collection below its key after that bracket", () => {
+    const text = `anyOf:
+  [ # the two shapes
+    {type: string}, {type: integer}]
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    const schema = value as { anyOf: unknown[] };
+    schema.anyOf.push({ type: "null" });
+    expect(stringifyYaml(schema, attached, [], layout)).toBe(`anyOf:
+  [ # the two shapes
+    {type: string}, {type: integer},
+    {type: "null"}]
+`);
+  });
+
+  it("puts a comment after an opening bracket after the key, above the dash, or above the document, where the collection goes into block style", () => {
+    // The anyOf would close under its key in a block mapping, so it goes into block style, and the
+    // mapping in it with it.
+    const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
+    const layout = { flows: [{ pointer: "/anyOf", kind: "sequence" as const, padded: false, width: 11, wrap }] };
+    const comments = [
+      { line: 1, text: "# the shapes", pointer: "/anyOf", trailing: true, bracket: "opening" as const },
+      { line: 2, text: "# short ones", pointer: "/anyOf/0", trailing: true, bracket: "opening" as const },
+    ];
+    expect(stringifyYaml({ anyOf: [{ type: "string", maxLength: 5 }, { type: "integer" }] }, comments, [], layout)).toBe(`anyOf: # the shapes
+  # short ones
+  - type: string
+    maxLength: 5
+  - type: integer
+`);
+    const root = { line: 1, text: "# the ticket", pointer: "", trailing: true, bracket: "opening" as const };
+    expect(stringifyYaml({ type: "object" }, [root])).toBe(`# the ticket
+type: object
+`);
+  });
+
   it("writes in block style, with its comments, a collection wrapped over lines that would close under its key in a block mapping", () => {
     const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
     const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };

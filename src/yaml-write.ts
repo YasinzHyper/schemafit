@@ -55,7 +55,10 @@
  * a line. In a flow collection the file wrapped over lines, a comment above an entry goes on a line
  * of its own above it, the entry starting the line below, and one after an entry goes at the end of
  * the line that entry ends on, the next entry starting a line of its own, and a collection inside
- * it that holds a commented entry is wrapped too. An empty line between two entries goes back above
+ * it that holds a commented entry is wrapped too. A comment after an opening bracket that ended its
+ * line there goes after that bracket again, the first entry starting the line below, and where the
+ * collection goes into block style, after its key, above the dash of a sequence item, or above the
+ * document, which have no bracket. An empty line between two entries goes back above
  * the entry below it, in its place among that entry's comments. What sat above a document that
  * opens with no entry, a flow collection or a scalar, goes back above the document.
  */
@@ -140,6 +143,8 @@ const YAML11_VALUE = /^=$/;
 interface Layout {
   above: Map<string, string[]>;
   after: Map<string, string>;
+  /** The comment that goes after the opening bracket of a flow collection, by the pointer of the collection. */
+  opening: Map<string, string>;
   /** How to indent a sequence under a key that `sequences` does not name. */
   indentSequences: boolean;
   /** The sequences the file wrote in block style, by their pointers. */
@@ -230,6 +235,7 @@ export function stringifyYaml(
   const placed: Layout = {
     above: new Map(),
     after: new Map(),
+    opening: new Map(),
     indentSequences: layout.indentSequences ?? true,
     sequences: new Map((layout.sequences ?? []).map((sequence) => [sequence.pointer, sequence])),
     blockLists: layout.blockLists ?? false,
@@ -258,9 +264,10 @@ export function stringifyYaml(
   }
   // An empty line goes where it was among the comments above the same entry, so both are
   // placed in the order of their lines.
-  const lines = [...comments, ...blanks.map(({ line, pointer }) => ({ line, text: "", pointer, trailing: false }))];
-  for (const { text, pointer, trailing } of lines.sort((a, b) => a.line - b.line)) {
+  const lines: YamlComment[] = [...comments, ...blanks.map(({ line, pointer }) => ({ line, text: "", pointer, trailing: false }))];
+  for (const { text, pointer, trailing, bracket } of lines.sort((a, b) => a.line - b.line)) {
     if (pointer === null) end.push(text);
+    else if (bracket === "opening" && !placed.opening.has(pointer)) placed.opening.set(pointer, text);
     // The document has no line of its own for a comment after it, so one on it goes above it.
     else if (trailing && pointer !== "" && !placed.after.has(pointer)) placed.after.set(pointer, text);
     else placed.above.set(pointer, [...(placed.above.get(pointer) ?? []), text]);
@@ -271,7 +278,9 @@ export function stringifyYaml(
   const parsed = JSON.parse(json) as unknown;
   // A document the file wrote as one flow collection stays on the lines the file wrote it on.
   const flow = unplacedWithin("", placed) || foldsWithin("", placed) ? undefined : rootFlow(parsed, placed);
-  const written = [...(placed.above.get("") ?? []), ...(flow ?? block(parsed, 0, "", placed).lines), ...end];
+  // In block style the document has no opening bracket, so a comment after the one it had goes above it.
+  const opened = flow === undefined ? [placed.opening.get("")].filter((text) => text !== undefined) : [];
+  const written = [...(placed.above.get("") ?? []), ...opened, ...(flow ?? block(parsed, 0, "", placed).lines), ...end];
   const text = `${written.join("\n")}\n`;
   const read = readYaml(text);
   if (JSON.stringify(read.value) !== json) {
@@ -378,17 +387,23 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
     const indented = layout.sequences.get(pointer)?.indented ?? layout.indentSequences;
     const compact = !dash && Array.isArray(value) && !indented;
     const { lines, trail } = block(value, compact ? indent : child, pointer, layout);
+    // In block style a collection has no opening bracket, so a comment after the one the file
+    // wrote goes after its key, where the bracket was, or above the dash of a sequence item.
+    const opening = layout.opening.get(pointer);
     // A collection in a sequence item starts on the dash's line, which YAML reads at the
     // column of its first character; under a key it starts on the line below.
-    if (!dash) return { lines: [prefix, ...lines], trail: 0 };
+    if (!dash) return { lines: [opening === undefined ? prefix : `${prefix} ${opening}`, ...lines], trail: 0 };
     // A comment above the first entry of that collection would split the dash from it, so it
     // goes above the dash.
     const above = lines.findIndex((line) => !isLayout(line));
-    const hoisted = lines.slice(0, above).map((line) => line.slice(child - indent));
+    const hoisted = [
+      ...(opening === undefined ? [] : [`${" ".repeat(indent)}${opening}`]),
+      ...lines.slice(0, above).map((line) => line.slice(child - indent)),
+    ];
     const [first = "", ...rest] = lines.slice(above);
     // Every line keeps its place, so a comment after the dash goes where one after the first
     // entry of the collection would: after the last line of a scalar that entry spreads over lines.
-    return { lines: [...hoisted, `${prefix} ${first.slice(child)}`, ...rest], trail };
+    return { lines: [...hoisted, `${prefix} ${first.slice(child)}`, ...rest], trail: trail + hoisted.length - above };
   }
   if (typeof value === "string") {
     const wrapped = layout.folds.get(pointer);
@@ -419,9 +434,13 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
   return { lines: [`${prefix} ${inline(value, quoteAt(pointer, layout))}`], trail: 0 };
 }
 
-/** Whether a comment belongs to an entry inside the node at `pointer`. */
+/**
+ * Whether a comment belongs to an entry inside the node at `pointer`, or goes after the opening
+ * bracket of the node or of a collection inside it, which one line has no room for either.
+ */
 function commentsWithin(pointer: string, layout: Layout): boolean {
-  return [...layout.above.keys(), ...layout.after.keys()].some((at) => at.startsWith(`${pointer}/`));
+  if (layout.opening.has(pointer)) return true;
+  return [...layout.above.keys(), ...layout.after.keys(), ...layout.opening.keys()].some((at) => at.startsWith(`${pointer}/`));
 }
 
 /**
@@ -663,6 +682,8 @@ function wrapOnto(
   // `flowWidth` lets a collection grow on its line whatever the file wrote.
   const room = Math.max(width, FLOW_WIDTH);
   pen.line += open;
+  // A comment after the opening bracket ends its line, so the first entry starts the next one.
+  pen.pending = layout.opening.get(pointer) ?? pen.pending;
   entries.forEach(([key, item], at) => {
     const last = at === entries.length - 1;
     const comma = last && !wrap.trailing ? "" : ",";

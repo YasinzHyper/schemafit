@@ -2029,6 +2029,29 @@ additionalProperties: false
 `);
   });
 
+  it("--fix --write keeps a comment after an opening bracket PyYAML left at the end of a line after that bracket, where it went to the end of the file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    // What yaml.safe_dump(schema, default_flow_style=True, sort_keys=False) writes, with a comment added by hand.
+    await writeFile(
+      file,
+      `{type: object, properties: {category: {type: string, enum: [billing, outage, account]},
+    summary: {type: string, maxLength: 120}, customer_ref: {type: string}}, required: [ # asked on every ticket
+    category, summary]}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // The longer customer_ref pushes required onto a line of its own, and its bracket still ends that line.
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {category: {type: string, enum: [billing, outage, account]},
+    summary: {type: string, maxLength: 120}, customer_ref: {type: [string, "null"]}},
+  required: [ # asked on every ticket
+    category, summary, customer_ref], additionalProperties: false}
+`);
+  });
+
   it("--fix --write carries a comment on a const over to the enum it is written as, and types a bare enum", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "tool.yaml");
