@@ -614,6 +614,24 @@ describe("cli", () => {
     expect(stderr).toContain(`No file matches ${dir}/v2/*.json, which ${dir}/v{1..2}/*.json expands to.`);
   });
 
+  it("reads a group after a ${ as the text bash leaves it, and expands the groups around it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    await mkdir(join(dir, "${a,b}"));
+    await writeFile(join(dir, "${a,b}", "x.json"), '{"type":"object","properties":{},"additionalProperties":false}');
+    await writeFile(join(dir, "${a,b}", "y.yaml"), "type: object\nproperties: {}\n");
+
+    const { code, stdout } = await cli(["-p", "openai", "-f", "json", `${dir}/\${a,b}/*.{json,yaml}`]);
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout).files.map((file: { file: string }) => file.file)).toEqual([
+      `${dir}/\${a,b}/x.json`,
+      `${dir}/\${a,b}/y.yaml`,
+    ]);
+
+    const missing = await cli(["-p", "openai", `${dir}/\${a,b}.json`]);
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toContain(`Cannot read ${dir}/\${a,b}.json: ENOENT`);
+  });
+
   it("reads a path whose sequence bash leaves as text as that path", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     await writeFile(join(dir, "tool{1..3000000000}.json"), '{"type":"object","properties":{},"additionalProperties":false}');

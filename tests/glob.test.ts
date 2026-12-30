@@ -86,6 +86,45 @@ describe("expandBraces", () => {
     expect(isGlob("{a}.json")).toBe(false);
     expect(isGlob("{a,b.json")).toBe(false);
   });
+
+  // Each expected expansion here is what bash 5.2 makes of the same word, with variables set so
+  // that a `${a,b}` brace expansion wrote as `$a` and `$b` would print differently from one it left.
+  it("opens no group at a ${, nor at a brace inside it, up to the } that closes it", () => {
+    expect(expandBraces("${a,b}")).toEqual(["${a,b}"]);
+    expect(expandBraces("${1..3}.json")).toEqual(["${1..3}.json"]);
+    expect(expandBraces("${a:-{x,y}}")).toEqual(["${a:-{x,y}}"]);
+    expect(expandBraces("{x,${a,b}}")).toEqual(["x", "${a,b}"]);
+    expect(expandBraces("{x,y${a:-z,w}}")).toEqual(["x", "y${a:-z,w}"]);
+  });
+
+  it("expands a group before or after the } that closes a ${, and one after a $ with no brace", () => {
+    expect(expandBraces("${a}{x,y}")).toEqual(["${a}x", "${a}y"]);
+    expect(expandBraces("x${a,b}{1,2}")).toEqual(["x${a,b}1", "x${a,b}2"]);
+    expect(expandBraces("{p,q}${a,b}")).toEqual(["p${a,b}", "q${a,b}"]);
+    expect(expandBraces("${a:-{x,y}}{1,2}")).toEqual(["${a:-{x,y}}1", "${a:-{x,y}}2"]);
+    expect(expandBraces("x{$a,b}")).toEqual(["x$a", "xb"]);
+  });
+
+  it("opens no group after a ${ no } closes, to the end of the pattern", () => {
+    expect(expandBraces("${a:-{}{1,2}")).toEqual(["${a:-{}{1,2}"]);
+    expect(expandBraces("${a{x,y}{1,2}")).toEqual(["${a{x,y}{1,2}"]);
+    expect(expandBraces("${a,b")).toEqual(["${a,b"]);
+  });
+
+  it("reads a ${ after a \\ as a $ before a group, and a \\} inside one as no end of it, except on Windows", () => {
+    expect(expandBraces("\\${a,b}", { windows: false })).toEqual(["\\$a", "\\$b"]);
+    expect(expandBraces("${a:-\\}}{x,y}", { windows: false })).toEqual(["${a:-\\}}x", "${a:-\\}}y"]);
+    expect(expandBraces("${a:-\\}{x,y}", { windows: false })).toEqual(["${a:-\\}{x,y}"]);
+    expect(expandBraces("\\${a,b}", { windows: true })).toEqual(["\\${a,b}"]);
+    expect(expandBraces("${a:-\\}{x,y}", { windows: true })).toEqual(["${a:-\\}x", "${a:-\\}y"]);
+  });
+
+  it("makes no pattern of a path whose only group follows a ${", () => {
+    expect(isGlob("${a,b}.json")).toBe(false);
+    expect(isGlob("${a:-{x,y}}.json")).toBe(false);
+    expect(isGlob("${a}/{x,y}.json")).toBe(true);
+    expect(isGlob("${a,b}/*.json")).toBe(true);
+  });
 });
 
 // Each expected expansion here is what bash 5.2 prints for the same pattern with `printf '%s\n'`.
@@ -339,5 +378,15 @@ describe("expandGlob", () => {
 
   it("keeps the text in front of the first wildcard as it was written", async () => {
     expect(await expandGlob(`${root}//nested/*.json`)).toEqual([`${root}//nested/d.json`]);
+  });
+
+  it("matches a directory named with a ${ group as it is spelled, and expands the groups around it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-glob-"));
+    await mkdir(join(dir, "${a,b}"));
+    await writeFile(join(dir, "${a,b}", "x.json"), "{}");
+    await writeFile(join(dir, "${a,b}", "y.yaml"), "{}");
+    const found = (matches: string[]): string[] => matches.map((match) => match.slice(dir.length + 1));
+    expect(found(await expandGlob(`${dir}/\${a,b}/*.json`))).toEqual(["${a,b}/x.json"]);
+    expect(found(await expandGlob(`${dir}/\${a,b}/*.{json,yaml}`))).toEqual(["${a,b}/x.json", "${a,b}/y.yaml"]);
   });
 });

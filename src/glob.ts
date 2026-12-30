@@ -9,7 +9,8 @@ import type { Dirent } from "node:fs";
  * any number of directories. A name that starts with `.` is matched only by a segment that
  * starts with `.` too, as in a shell. Braces come first, as in bash and zsh: `{a,b}` stands
  * for each of its comma-separated alternatives in turn, and `{1..3}` for each term of its
- * sequence, and each one is then matched on its own.
+ * sequence, and each one is then matched on its own; a `${`, which bash leaves to parameter
+ * expansion, opens no group.
  */
 export interface GlobOptions {
   /**
@@ -57,9 +58,10 @@ export class TooManyAlternativesError extends RangeError {
  * sequence expression it holds, as `parseSequence` reads it, so `tool{1..3}` is `tool1`,
  * `tool2`, `tool3`. A brace whose group holds neither, or one that never closes, is a literal
  * character, and outside Windows `\` keeps the brace, comma, or dot after it from being read as
- * part of a group. Escapes are left in place for the matching that follows. How many patterns
- * there are is worked out before any is written, and more than `MAX_ALTERNATIVES` throws a
- * `TooManyAlternativesError`.
+ * part of a group. A `${` opens no group, nor does a brace inside it up to the `}` that closes it,
+ * as in bash, so `${a,b}` stays as it was. Escapes are left in place for the matching that
+ * follows. How many patterns there are is worked out before any is written, and more than
+ * `MAX_ALTERNATIVES` throws a `TooManyAlternativesError`.
  */
 export function expandBraces(pattern: string, options: GlobOptions = {}): string[] {
   const windows = isWindows(options);
@@ -90,11 +92,21 @@ function countAlternatives(pattern: string, windows: boolean): bigint {
 /** A group of a brace expression: the alternatives a comma separates in it, or the sequence it holds. */
 type Group = { parts: string[]; end: number } | { sequence: Sequence; end: number };
 
-/** The first brace of `pattern` that opens a group, and the group, or nothing when every brace is literal. */
+/**
+ * The first brace of `pattern` that opens a group, and the group, or nothing when every brace is
+ * literal. A `${` opens none, and neither does a brace inside it, up to the `}` that closes it:
+ * the bash manual's "Brace Expansion" section says "the string ‘${’ is not considered eligible for
+ * brace expansion, and inhibits brace expansion until the closing ‘}’", which it leaves to
+ * parameter expansion. So `${a,b}` stays as it is, while the `{x,y}` of `${a}{x,y}` is a group.
+ */
 function firstGroup(pattern: string, windows: boolean): { start: number; group: Group } | undefined {
   for (let i = 0; i < pattern.length; i++) {
     if (pattern[i] === "\\" && !windows) {
       i++;
+      continue;
+    }
+    if (pattern[i] === "$" && pattern[i + 1] === "{") {
+      i = closingBrace(pattern, i + 1, windows);
       continue;
     }
     if (pattern[i] !== "{") continue;
@@ -102,6 +114,22 @@ function firstGroup(pattern: string, windows: boolean): { start: number; group: 
     if (group !== undefined) return { start: i, group };
   }
   return undefined;
+}
+
+/**
+ * Where the brace opened at `start` closes, counting the braces nested inside it and leaving out an
+ * escaped one, or the end of `pattern` when it never does, as bash 5.2 inhibits brace expansion
+ * after a `${` to the end of the word when nothing closes it.
+ */
+function closingBrace(pattern: string, start: number, windows: boolean): number {
+  let depth = 0;
+  for (let i = start; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === "\\" && !windows) i++;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return i;
+  }
+  return pattern.length;
 }
 
 /**
