@@ -57,7 +57,9 @@ export class TooManyAlternativesError extends RangeError {
  * sequence expression it holds, as `parseSequence` reads it, so `tool{1..3}` is `tool1`,
  * `tool2`, `tool3`. A brace whose group holds neither, or one that never closes, is a literal
  * character, and outside Windows `\` keeps the brace, comma, or dot after it from being read as
- * part of a group. Escapes are left in place for the matching that follows. How many patterns
+ * part of a group. Nor does a `${` open one, or any brace up to the one that closes it, which bash
+ * leaves to parameter expansion, as `firstGroup` says, so `${a,b}` stays as it was and `${a}{b,c}`
+ * is `${a}b`, `${a}c`. Escapes are left in place for the matching that follows. How many patterns
  * there are is worked out before any is written, and more than `MAX_ALTERNATIVES` throws a
  * `TooManyAlternativesError`.
  */
@@ -90,11 +92,21 @@ function countAlternatives(pattern: string, windows: boolean): bigint {
 /** A group of a brace expression: the alternatives a comma separates in it, or the sequence it holds. */
 type Group = { parts: string[]; end: number } | { sequence: Sequence; end: number };
 
-/** The first brace of `pattern` that opens a group, and the group, or nothing when every brace is literal. */
+/**
+ * The first brace of `pattern` that opens a group, and the group, or nothing when every brace is
+ * literal. A brace right after a `$` opens none, and nor does any brace from there to the one that
+ * closes it, or to the end of the pattern where none does: bash's braces.c treats `${` "like \{"
+ * and counts the braces inside it as nested, so that "the string ${ is not considered eligible for
+ * brace expansion, and inhibits brace expansion until the closing }", as the manual puts it.
+ */
 function firstGroup(pattern: string, windows: boolean): { start: number; group: Group } | undefined {
   for (let i = 0; i < pattern.length; i++) {
     if (pattern[i] === "\\" && !windows) {
       i++;
+      continue;
+    }
+    if (pattern[i] === "$" && pattern[i + 1] === "{") {
+      i = closingBrace(pattern, i + 1, windows);
       continue;
     }
     if (pattern[i] !== "{") continue;
@@ -102,6 +114,18 @@ function firstGroup(pattern: string, windows: boolean): { start: number; group: 
     if (group !== undefined) return { start: i, group };
   }
   return undefined;
+}
+
+/** Where the brace at `start` closes, counting the braces inside it, or the end of `pattern` when it never does. */
+function closingBrace(pattern: string, start: number, windows: boolean): number {
+  let depth = 0;
+  for (let i = start; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === "\\" && !windows) i++;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return i;
+  }
+  return pattern.length;
 }
 
 /**

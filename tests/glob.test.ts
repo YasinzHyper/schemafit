@@ -88,6 +88,44 @@ describe("expandBraces", () => {
   });
 });
 
+// Each expected expansion here is what bash 5.2 does with the same braces, the `$` and all, which
+// braces.c treats "like \{": `printf '%s\n' ${a,{b,c}}` prints one word, `{x,${a,b}}` two.
+describe("expandBraces with a ${", () => {
+  it("opens no group at the brace after a $, nor at any brace up to the one that closes it", () => {
+    expect(expandBraces("${a,b}.json")).toEqual(["${a,b}.json"]);
+    expect(expandBraces("schemas/${PROVIDER,,}/*.json")).toEqual(["schemas/${PROVIDER,,}/*.json"]);
+    expect(expandBraces("${a,{b,c}}")).toEqual(["${a,{b,c}}"]);
+    expect(expandBraces("${a:-{b,c}}")).toEqual(["${a:-{b,c}}"]);
+    expect(expandBraces("$${a,b}")).toEqual(["$${a,b}"]);
+    expect(expandBraces("{a$,b}")).toEqual(["a$", "b"]);
+  });
+
+  it("expands the groups around it, and keeps one inside a group as an alternative of its own", () => {
+    expect(expandBraces("${a}/{b,c}.json")).toEqual(["${a}/b.json", "${a}/c.json"]);
+    expect(expandBraces("{a,b}${c}")).toEqual(["a${c}", "b${c}"]);
+    expect(expandBraces("${a}{1..2}${b}")).toEqual(["${a}1${b}", "${a}2${b}"]);
+    expect(expandBraces("{x,${a,b}}")).toEqual(["x", "${a,b}"]);
+  });
+
+  it("closes no group with the brace that closes it, and opens none after one that never closes", () => {
+    expect(expandBraces("{x,${a,b}")).toEqual(["{x,${a,b}"]);
+    // Bash's parser rejects an unclosed ${ before brace expansion sees it; braces.c, left to
+    // itself, counts the braces after it as nested to the end of the word.
+    expect(expandBraces("${a/{b,c}.json")).toEqual(["${a/{b,c}.json"]);
+  });
+
+  it("expands the group after an escaped $, except on Windows, where \\ escapes nothing", () => {
+    expect(expandBraces("\\${a,b}", { windows: false })).toEqual(["\\$a", "\\$b"]);
+    expect(expandBraces("x${a\\},{b,c}}y{1,2}", { windows: false })).toEqual(["x${a\\},{b,c}}y1", "x${a\\},{b,c}}y2"]);
+    expect(expandBraces("x\\${a,b}", { windows: true })).toEqual(["x\\${a,b}"]);
+  });
+
+  it("makes a pattern of a path only where a group stands outside every ${", () => {
+    expect(isGlob("${a,b}.json")).toBe(false);
+    expect(isGlob("${a}/{b,c}.json")).toBe(true);
+  });
+});
+
 // Each expected expansion here is what bash 5.2 prints for the same pattern with `printf '%s\n'`.
 describe("expandBraces with a sequence expression", () => {
   it("expands a sequence of integers into each term, up or down", () => {
@@ -329,6 +367,11 @@ describe("expandGlob", () => {
   it.skipIf(process.platform === "win32")("drops the escapes of a path a brace expansion spells", async () => {
     expect(await expandGlob("{a,b\\}c}.json")).toEqual(["a.json", "b}c.json"]);
     expect(await expandGlob("b\\}{1..1}.json")).toEqual(["b}1.json"]);
+    expect(await expandGlob("\\${a,b}.json")).toEqual(["$a.json", "$b.json"]);
+  });
+
+  it("names the one path a pattern spells with its only braces after a $", async () => {
+    expect(await expandGlob(`${root}/\${a,b}.json`)).toEqual([`${root}/\${a,b}.json`]);
   });
 
   it("matches each term of a sequence in turn", async () => {
