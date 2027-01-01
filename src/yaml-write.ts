@@ -58,12 +58,13 @@
  * it that holds a commented entry is wrapped too. A comment after an opening bracket that ended its
  * line there goes after that bracket again, the first entry starting the line below, and where the
  * collection goes into block style, after its key, above the dash of a sequence item, or above the
- * document, which have no bracket. An empty line between two entries goes back above
+ * document, which have no bracket. Where the value there is a scalar or an empty collection now,
+ * which has no bracket either, it goes after the entry. An empty line between two entries goes back above
  * the entry below it, in its place among that entry's comments. What sat above a document that
  * opens with no entry, a flow collection or a scalar, goes back above the document.
  */
 
-import { joinPointer } from "./pointer.js";
+import { joinPointer, resolvePointer } from "./pointer.js";
 import {
   type YamlBlank,
   type YamlComment,
@@ -262,20 +263,24 @@ export function stringifyYaml(
       throw new TypeError(`the comment of line ${comment.line} is not one line starting with "#"`);
     }
   }
+  // What JSON would make of it — no undefined members, no functions — is what is written.
+  const parsed = JSON.parse(json) as unknown;
   // An empty line goes where it was among the comments above the same entry, so both are
   // placed in the order of their lines.
   const lines: YamlComment[] = [...comments, ...blanks.map(({ line, pointer }) => ({ line, text: "", pointer, trailing: false }))];
   for (const { text, pointer, trailing, bracket } of lines.sort((a, b) => a.line - b.line)) {
     if (pointer === null) end.push(text);
-    else if (bracket === "opening" && !placed.opening.has(pointer)) placed.opening.set(pointer, text);
+    // A collection a fix replaced with a scalar or emptied has no opening bracket to put the
+    // comment after, so it goes after the entry, as one after any other value does.
+    else if (bracket === "opening" && isCollection(resolvePointer(parsed, pointer)) && !placed.opening.has(pointer)) {
+      placed.opening.set(pointer, text);
+    }
     // The document has no line of its own for a comment after it, so one on it goes above it.
     else if (trailing && pointer !== "" && !placed.after.has(pointer)) placed.after.set(pointer, text);
     else placed.above.set(pointer, [...(placed.above.get(pointer) ?? []), text]);
   }
   while (end[end.length - 1] === "") end.pop();
   const ending = end.filter((text) => text === "").length;
-  // What JSON would make of it — no undefined members, no functions — is what is written.
-  const parsed = JSON.parse(json) as unknown;
   // A document the file wrote as one flow collection stays on the lines the file wrote it on.
   const flow = unplacedWithin("", placed) || foldsWithin("", placed) ? undefined : rootFlow(parsed, placed);
   // In block style the document has no opening bracket, so a comment after the one it had goes above it.

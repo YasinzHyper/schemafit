@@ -1007,6 +1007,24 @@ type: object
 `);
   });
 
+  it("puts a comment after the opening bracket of a collection the value empties or holds a scalar in place of after the entry", () => {
+    const text = `{type: object, properties: {category: {type: string, enum: [billing, outage]}}, required: [ # asked on every ticket
+    category], additionalProperties: false}
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(attached).toEqual([{ line: 1, text: "# asked on every ticket", pointer: "/required", trailing: true, bracket: "opening" }]);
+    // An empty collection is written [] on one line, which leaves no bracket to end a line after.
+    expect(stringifyYaml({ ...(value as object), required: [] }, attached, [], layout)).toBe(`{type: object, properties: {category: {type: string, enum: [billing, outage]}},
+  required: [], # asked on every ticket
+  additionalProperties: false}
+`);
+    const below = readYaml("type: object\nrequired:\n  [ # asked on every ticket\n    category]\n");
+    expect(stringifyYaml({ type: "object", required: [] }, below.attached, [], below.layout)).toBe("type: object\nrequired: [] # asked on every ticket\n");
+    expect(stringifyYaml({ type: "object", required: "category" }, below.attached, [], below.layout)).toBe(
+      "type: object\nrequired: category # asked on every ticket\n",
+    );
+  });
+
   it("writes in block style, with its comments, a collection wrapped over lines that would close under its key in a block mapping", () => {
     const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
     const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };
