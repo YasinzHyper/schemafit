@@ -1025,6 +1025,53 @@ type: object
     );
   });
 
+  it("raises a comment after an entry to a line of its own where a comment after the collection around it ends the same line", () => {
+    const text = `{type: object, properties: {labels: {type: object, properties: {name: {type: string}},
+      description: "a long description that the file
+        wraps over lines", additionalProperties: { # any extra
+        type: string}}, # set by support
+    summary: {type: string}}, required: [labels, summary]}
+`;
+    const { value, attached, layout } = readYaml(text);
+    const schema = value as { properties: { labels: { additionalProperties: unknown } } };
+    schema.properties.labels.additionalProperties = false;
+    // The line continues a quoted scalar, which a comment line would end up inside, so the comment
+    // goes above the line the scalar starts on.
+    expect(stringifyYaml(schema, attached, [], layout)).toBe(`{type: object, properties: {labels: {type: object, properties: {name: {type: string}},
+      # any extra
+      description: "a long description that the file
+        wraps over lines", additionalProperties: false}, # set by support
+    summary: {type: string}}, required: [labels, summary]}
+`);
+    // A plain scalar would end at the comment line.
+    const plain = readYaml(text.replace('"a long description that the file', "plain words that the file").replace('wraps over lines"', "wraps over lines"));
+    (plain.value as typeof schema).properties.labels.additionalProperties = false;
+    expect(stringifyYaml(plain.value, plain.attached, [], plain.layout)).toBe(`{type: object, properties: {labels: {type: object, properties: {name: {type: string}},
+      # any extra
+      description: plain words that the file
+        wraps over lines, additionalProperties: false}, # set by support
+    summary: {type: string}}, required: [labels, summary]}
+`);
+  });
+
+  it("raises a comment that two comments would share the line of a block key with above the key", () => {
+    const { layout } = readYaml(`type: object
+properties: {labels: {type: object, additionalProperties: {type: string}}, # set by support
+  summary: {type: string}}
+`);
+    const comments = [
+      { line: 2, text: "# any extra", pointer: "/properties/labels/additionalProperties", trailing: true },
+      { line: 3, text: "# set by support", pointer: "/properties/labels", trailing: true },
+    ];
+    const value = { type: "object", properties: { labels: { type: "object", additionalProperties: false }, summary: { type: "string" } } };
+    // The collection opens on the key's line, so no line of its own is above it but the key's.
+    expect(stringifyYaml(value, comments, [], layout)).toBe(`type: object
+# any extra
+properties: {labels: {type: object, additionalProperties: false}, # set by support
+  summary: {type: string}}
+`);
+  });
+
   it("writes in block style, with its comments, a collection wrapped over lines that would close under its key in a block mapping", () => {
     const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
     const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };

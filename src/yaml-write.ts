@@ -385,7 +385,8 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
   // file that writes every collection in block style, so does one it did not hold.
   const lined = layout.blockLists || layout.sequences.has(pointer) || unplacedWithin(pointer, layout) || foldsWithin(pointer, layout);
   const flow = lined ? undefined : flowLines(prefix, value, indent, dash, pointer, layout);
-  if (flow !== undefined) return { lines: flow, trail: 0 };
+  // A comment after the entry goes after its key or dash, below any comment raised above it.
+  if (flow !== undefined) return { lines: flow, trail: flow.findIndex((line) => !isLayout(line)) };
   if (isCollection(value)) {
     // A sequence under a key may sit at the key's own indentation, where its dashes count as
     // the indentation the items need.
@@ -562,7 +563,9 @@ function wrapEntry(
   const base = below === undefined ? indent + (dash ? INDENT : 0) : indent + below;
   const lines = wrapLines(value, pointer, below === undefined ? `${prefix} ` : " ".repeat(base), base, wrap, padded, layout);
   const entry = below === undefined ? lines : [prefix, ...lines];
-  return entryReadsBack(prefix, entry, indent, dash, value) ? entry : undefined;
+  // A comment raised above the line the collection opens on goes above the key or dash it starts with.
+  const raised = entry.findIndex((line) => !isLayout(line));
+  return entryReadsBack(prefix, entry.slice(raised), indent, dash, value) ? entry : undefined;
 }
 
 /**
@@ -619,7 +622,7 @@ function wrapLines(
   padded: boolean,
   layout: Layout,
 ): string[] {
-  const pen: Pen = { done: [], line: opening, pending: undefined };
+  const pen: Pen = { done: [], line: opening, pending: undefined, scalar: undefined };
   wrapOnto(pen, value, pointer, wrap, padded, base, base, layout);
   endLine(pen);
   return pen.done;
@@ -627,17 +630,35 @@ function wrapLines(
 
 /**
  * The lines a collection wrapped over lines is written on: those already finished, and the one
- * being written, with the comment that goes after it once nothing more goes on it.
+ * being written, with the comment that goes after it once nothing more goes on it. Where that
+ * line continues a plain or quoted scalar spread over lines, `scalar` is the index in `done` of
+ * the line the scalar starts on, since a comment line between the two would end a plain one and
+ * be read as part of a quoted one.
  */
 interface Pen {
   done: string[];
   line: string;
   pending: string | undefined;
+  scalar: number | undefined;
 }
 
 /** Finishes the pen's line, with the comment that goes after it. */
 function endLine(pen: Pen): void {
   pen.done.push(pen.pending === undefined ? pen.line : `${pen.line} ${pen.pending}`);
+  pen.pending = undefined;
+  pen.scalar = undefined;
+}
+
+/**
+ * Puts the comment that was to go after the pen's line on a line of its own above it, at its
+ * indentation, or above the line a scalar it continues starts on, as another comment now ends it.
+ */
+function raisePending(pen: Pen): void {
+  if (pen.pending === undefined) return;
+  const at = pen.scalar ?? pen.done.length;
+  const line = pen.done[at] ?? pen.line;
+  pen.done.splice(at, 0, `${" ".repeat(line.length - line.trimStart().length)}${pen.pending}`);
+  if (pen.scalar !== undefined) pen.scalar = at + 1;
   pen.pending = undefined;
 }
 
@@ -723,8 +744,13 @@ function wrapOnto(
     if (inner === undefined) pen.line += flowNode(item, where, layout);
     else inner.write(pen, column);
     pen.line += comma;
-    // It goes after the commas and brackets that close on the line the entry ends on.
-    pen.pending = layout.after.get(where) ?? pen.pending;
+    // It goes after the commas and brackets that close on the line the entry ends on, and the
+    // comment after an entry inside it that ends there too goes on a line of its own above.
+    const after = layout.after.get(where);
+    if (after !== undefined) {
+      raisePending(pen);
+      pen.pending = after;
+    }
   });
   if (wrap.close === undefined) {
     pen.line += closing;
@@ -838,10 +864,12 @@ function refilledWithin(
 /** Writes the lines of a scalar onto the pen: the first onto the end of its line, and the rest at `column`. */
 function writeLines(pen: Pen, [opening = "", ...rest]: readonly string[], column: number): void {
   pen.line += opening;
+  const start = pen.scalar ?? pen.done.length;
   for (const line of rest) {
     pen.done.push(pen.line);
     pen.line = line === "" ? "" : `${" ".repeat(column)}${line}`;
   }
+  if (rest.length > 0) pen.scalar = start;
 }
 
 /**

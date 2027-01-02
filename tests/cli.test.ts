@@ -2084,6 +2084,76 @@ additionalProperties: false
     );
   });
 
+  it("--fix --write raises a comment after a replaced collection above its line where the entry around it ends there with a comment of its own", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "ticket.yaml");
+    await writeFile(
+      file,
+      `{type: object, properties: {labels: {type: object, properties: {name: {type: string}}, required: [name], additionalProperties: { # any extra
+        type: string}}, # set by support
+    summary: {type: string}}, required: [labels, summary], additionalProperties: false}
+`,
+    );
+
+    const { code, stderr } = await cli(["--fix", "-p", "openai", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    // One line holds one comment: the one after labels stays on it, and the one after the false goes above it.
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {labels: {type: object, properties: {name: {type: string}}, required: [name],
+      # any extra
+      additionalProperties: false}, # set by support
+    summary: {type: string}}, required: [labels, summary], additionalProperties: false}
+`);
+
+    // The same below its key in a block document.
+    const below = join(dir, "tool.yaml");
+    await writeFile(
+      below,
+      `type: object
+properties:
+  {labels: {type: object, additionalProperties: { # any extra
+      type: string}}, # set by support
+    summary: {type: string}}
+required: [labels, summary]
+additionalProperties: false
+`,
+    );
+    const moved = await cli(["--fix", "-p", "anthropic", "--write", below]);
+    expect(moved.code).toBe(0);
+    expect(moved.stderr).not.toContain("comment");
+    expect(await readFile(below, "utf8")).toBe(`type: object
+properties:
+  {labels: {type: object,
+      # any extra
+      additionalProperties: false}, # set by support
+    summary: {type: string}}
+required: [labels, summary]
+additionalProperties: false
+`);
+  });
+
+  it("--fix --write raises a comment a fold moves onto the line an outer entry ends on with a comment of its own above that line", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
+    const file = join(dir, "code.yaml");
+    await writeFile(
+      file,
+      `{type: object, properties: {code: {type: object, properties: {name: {type: string, minLength: 2, # two at least
+          maxLength: 5}}, # set by support
+      required: [name], additionalProperties: false}}, required: [code], additionalProperties: false}
+`,
+    );
+
+    // The fold puts the lengths into the description, which the comment on minLength follows.
+    const { code, stderr } = await cli(["--fix", "-p", "anthropic", "--write", file]);
+    expect(code).toBe(0);
+    expect(stderr).not.toContain("comment");
+    expect(await readFile(file, "utf8")).toBe(`{type: object, properties: {code: {type: object, properties: {name: {type: string,
+          # two at least
+          description: Must be at least 2 characters long. Must be at most 5 characters long.}}, # set by support
+      required: [name], additionalProperties: false}}, required: [code], additionalProperties: false}
+`);
+  });
+
   it("--fix --write refuses to drop a comment after the opening bracket of an allOf the rewrite merges away", async () => {
     const dir = await mkdtemp(join(tmpdir(), "schemafit-"));
     const file = join(dir, "ticket.yaml");
