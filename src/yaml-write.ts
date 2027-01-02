@@ -55,12 +55,16 @@
  * a line. In a flow collection the file wrapped over lines, a comment above an entry goes on a line
  * of its own above it, the entry starting the line below, and one after an entry goes at the end of
  * the line that entry ends on, the next entry starting a line of its own, and a collection inside
- * it that holds a commented entry is wrapped too. An empty line between two entries goes back above
+ * it that holds a commented entry is wrapped too. A comment after an opening bracket that ended its
+ * line there goes after that bracket again, the first entry starting the line below, and where the
+ * collection goes into block style, after its key, above the dash of a sequence item, or above the
+ * document, which have no bracket. Where the value there is a scalar or an empty collection now,
+ * which has no bracket either, it goes after the entry. An empty line between two entries goes back above
  * the entry below it, in its place among that entry's comments. What sat above a document that
  * opens with no entry, a flow collection or a scalar, goes back above the document.
  */
 
-import { joinPointer } from "./pointer.js";
+import { joinPointer, resolvePointer } from "./pointer.js";
 import {
   type YamlBlank,
   type YamlComment,
@@ -140,6 +144,8 @@ const YAML11_VALUE = /^=$/;
 interface Layout {
   above: Map<string, string[]>;
   after: Map<string, string>;
+  /** The comment that goes after the opening bracket of a flow collection, by the pointer of the collection. */
+  opening: Map<string, string>;
   /** How to indent a sequence under a key that `sequences` does not name. */
   indentSequences: boolean;
   /** The sequences the file wrote in block style, by their pointers. */
@@ -230,6 +236,7 @@ export function stringifyYaml(
   const placed: Layout = {
     above: new Map(),
     after: new Map(),
+    opening: new Map(),
     indentSequences: layout.indentSequences ?? true,
     sequences: new Map((layout.sequences ?? []).map((sequence) => [sequence.pointer, sequence])),
     blockLists: layout.blockLists ?? false,
@@ -256,22 +263,29 @@ export function stringifyYaml(
       throw new TypeError(`the comment of line ${comment.line} is not one line starting with "#"`);
     }
   }
+  // What JSON would make of it — no undefined members, no functions — is what is written.
+  const parsed = JSON.parse(json) as unknown;
   // An empty line goes where it was among the comments above the same entry, so both are
   // placed in the order of their lines.
-  const lines = [...comments, ...blanks.map(({ line, pointer }) => ({ line, text: "", pointer, trailing: false }))];
-  for (const { text, pointer, trailing } of lines.sort((a, b) => a.line - b.line)) {
+  const lines: YamlComment[] = [...comments, ...blanks.map(({ line, pointer }) => ({ line, text: "", pointer, trailing: false }))];
+  for (const { text, pointer, trailing, bracket } of lines.sort((a, b) => a.line - b.line)) {
     if (pointer === null) end.push(text);
+    // A collection a fix replaced with a scalar or emptied has no opening bracket to put the
+    // comment after, so it goes after the entry, as one after any other value does.
+    else if (bracket === "opening" && isCollection(resolvePointer(parsed, pointer)) && !placed.opening.has(pointer)) {
+      placed.opening.set(pointer, text);
+    }
     // The document has no line of its own for a comment after it, so one on it goes above it.
     else if (trailing && pointer !== "" && !placed.after.has(pointer)) placed.after.set(pointer, text);
     else placed.above.set(pointer, [...(placed.above.get(pointer) ?? []), text]);
   }
   while (end[end.length - 1] === "") end.pop();
   const ending = end.filter((text) => text === "").length;
-  // What JSON would make of it — no undefined members, no functions — is what is written.
-  const parsed = JSON.parse(json) as unknown;
   // A document the file wrote as one flow collection stays on the lines the file wrote it on.
   const flow = unplacedWithin("", placed) || foldsWithin("", placed) ? undefined : rootFlow(parsed, placed);
-  const written = [...(placed.above.get("") ?? []), ...(flow ?? block(parsed, 0, "", placed).lines), ...end];
+  // In block style the document has no opening bracket, so a comment after the one it had goes above it.
+  const opened = flow === undefined ? [placed.opening.get("")].filter((text) => text !== undefined) : [];
+  const written = [...(placed.above.get("") ?? []), ...opened, ...(flow ?? block(parsed, 0, "", placed).lines), ...end];
   const text = `${written.join("\n")}\n`;
   const read = readYaml(text);
   if (JSON.stringify(read.value) !== json) {
@@ -371,24 +385,31 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
   // file that writes every collection in block style, so does one it did not hold.
   const lined = layout.blockLists || layout.sequences.has(pointer) || unplacedWithin(pointer, layout) || foldsWithin(pointer, layout);
   const flow = lined ? undefined : flowLines(prefix, value, indent, dash, pointer, layout);
-  if (flow !== undefined) return { lines: flow, trail: 0 };
+  // A comment after the entry goes after its key or dash, below any comment raised above it.
+  if (flow !== undefined) return { lines: flow, trail: flow.findIndex((line) => !isLayout(line)) };
   if (isCollection(value)) {
     // A sequence under a key may sit at the key's own indentation, where its dashes count as
     // the indentation the items need.
     const indented = layout.sequences.get(pointer)?.indented ?? layout.indentSequences;
     const compact = !dash && Array.isArray(value) && !indented;
     const { lines, trail } = block(value, compact ? indent : child, pointer, layout);
+    // In block style a collection has no opening bracket, so a comment after the one the file
+    // wrote goes after its key, where the bracket was, or above the dash of a sequence item.
+    const opening = layout.opening.get(pointer);
     // A collection in a sequence item starts on the dash's line, which YAML reads at the
     // column of its first character; under a key it starts on the line below.
-    if (!dash) return { lines: [prefix, ...lines], trail: 0 };
+    if (!dash) return { lines: [opening === undefined ? prefix : `${prefix} ${opening}`, ...lines], trail: 0 };
     // A comment above the first entry of that collection would split the dash from it, so it
     // goes above the dash.
     const above = lines.findIndex((line) => !isLayout(line));
-    const hoisted = lines.slice(0, above).map((line) => line.slice(child - indent));
+    const hoisted = [
+      ...(opening === undefined ? [] : [`${" ".repeat(indent)}${opening}`]),
+      ...lines.slice(0, above).map((line) => line.slice(child - indent)),
+    ];
     const [first = "", ...rest] = lines.slice(above);
     // Every line keeps its place, so a comment after the dash goes where one after the first
     // entry of the collection would: after the last line of a scalar that entry spreads over lines.
-    return { lines: [...hoisted, `${prefix} ${first.slice(child)}`, ...rest], trail };
+    return { lines: [...hoisted, `${prefix} ${first.slice(child)}`, ...rest], trail: trail + hoisted.length - above };
   }
   if (typeof value === "string") {
     const wrapped = layout.folds.get(pointer);
@@ -419,9 +440,13 @@ function entry(prefix: string, value: unknown, indent: number, dash: boolean, po
   return { lines: [`${prefix} ${inline(value, quoteAt(pointer, layout))}`], trail: 0 };
 }
 
-/** Whether a comment belongs to an entry inside the node at `pointer`. */
+/**
+ * Whether a comment belongs to an entry inside the node at `pointer`, or goes after the opening
+ * bracket of the node or of a collection inside it, which one line has no room for either.
+ */
 function commentsWithin(pointer: string, layout: Layout): boolean {
-  return [...layout.above.keys(), ...layout.after.keys()].some((at) => at.startsWith(`${pointer}/`));
+  if (layout.opening.has(pointer)) return true;
+  return [...layout.above.keys(), ...layout.after.keys(), ...layout.opening.keys()].some((at) => at.startsWith(`${pointer}/`));
 }
 
 /**
@@ -538,7 +563,9 @@ function wrapEntry(
   const base = below === undefined ? indent + (dash ? INDENT : 0) : indent + below;
   const lines = wrapLines(value, pointer, below === undefined ? `${prefix} ` : " ".repeat(base), base, wrap, padded, layout);
   const entry = below === undefined ? lines : [prefix, ...lines];
-  return entryReadsBack(prefix, entry, indent, dash, value) ? entry : undefined;
+  // A comment raised above the line the collection opens on goes above the key or dash it starts with.
+  const raised = entry.findIndex((line) => !isLayout(line));
+  return entryReadsBack(prefix, entry.slice(raised), indent, dash, value) ? entry : undefined;
 }
 
 /**
@@ -595,7 +622,7 @@ function wrapLines(
   padded: boolean,
   layout: Layout,
 ): string[] {
-  const pen: Pen = { done: [], line: opening, pending: undefined };
+  const pen: Pen = { done: [], line: opening, pending: undefined, scalar: undefined };
   wrapOnto(pen, value, pointer, wrap, padded, base, base, layout);
   endLine(pen);
   return pen.done;
@@ -603,17 +630,35 @@ function wrapLines(
 
 /**
  * The lines a collection wrapped over lines is written on: those already finished, and the one
- * being written, with the comment that goes after it once nothing more goes on it.
+ * being written, with the comment that goes after it once nothing more goes on it. Where that
+ * line continues a plain or quoted scalar spread over lines, `scalar` is the index in `done` of
+ * the line the scalar starts on, since a comment line between the two would end a plain one and
+ * be read as part of a quoted one.
  */
 interface Pen {
   done: string[];
   line: string;
   pending: string | undefined;
+  scalar: number | undefined;
 }
 
 /** Finishes the pen's line, with the comment that goes after it. */
 function endLine(pen: Pen): void {
   pen.done.push(pen.pending === undefined ? pen.line : `${pen.line} ${pen.pending}`);
+  pen.pending = undefined;
+  pen.scalar = undefined;
+}
+
+/**
+ * Puts the comment that was to go after the pen's line on a line of its own above it, at its
+ * indentation, or above the line a scalar it continues starts on, as another comment now ends it.
+ */
+function raisePending(pen: Pen): void {
+  if (pen.pending === undefined) return;
+  const at = pen.scalar ?? pen.done.length;
+  const line = pen.done[at] ?? pen.line;
+  pen.done.splice(at, 0, `${" ".repeat(line.length - line.trimStart().length)}${pen.pending}`);
+  if (pen.scalar !== undefined) pen.scalar = at + 1;
   pen.pending = undefined;
 }
 
@@ -663,6 +708,8 @@ function wrapOnto(
   // `flowWidth` lets a collection grow on its line whatever the file wrote.
   const room = Math.max(width, FLOW_WIDTH);
   pen.line += open;
+  // A comment after the opening bracket ends its line, so the first entry starts the next one.
+  pen.pending = layout.opening.get(pointer) ?? pen.pending;
   entries.forEach(([key, item], at) => {
     const last = at === entries.length - 1;
     const comma = last && !wrap.trailing ? "" : ",";
@@ -697,8 +744,13 @@ function wrapOnto(
     if (inner === undefined) pen.line += flowNode(item, where, layout);
     else inner.write(pen, column);
     pen.line += comma;
-    // It goes after the commas and brackets that close on the line the entry ends on.
-    pen.pending = layout.after.get(where) ?? pen.pending;
+    // It goes after the commas and brackets that close on the line the entry ends on, and the
+    // comment after an entry inside it that ends there too goes on a line of its own above.
+    const after = layout.after.get(where);
+    if (after !== undefined) {
+      raisePending(pen);
+      pen.pending = after;
+    }
   });
   if (wrap.close === undefined) {
     pen.line += closing;
@@ -812,10 +864,12 @@ function refilledWithin(
 /** Writes the lines of a scalar onto the pen: the first onto the end of its line, and the rest at `column`. */
 function writeLines(pen: Pen, [opening = "", ...rest]: readonly string[], column: number): void {
   pen.line += opening;
+  const start = pen.scalar ?? pen.done.length;
   for (const line of rest) {
     pen.done.push(pen.line);
     pen.line = line === "" ? "" : `${" ".repeat(column)}${line}`;
   }
+  if (rest.length > 0) pen.scalar = start;
 }
 
 /**

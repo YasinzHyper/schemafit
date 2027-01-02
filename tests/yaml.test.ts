@@ -796,12 +796,38 @@ required: [category, # always
       { line: 3, text: "# strict", pointer: "/required", trailing: true },
     ]);
     // `required` opens after `properties` ends on line 1 and runs on below, so the comment after its
-    // bracket belongs to no entry and goes to the end, as it did.
+    // bracket belongs to that bracket rather than to `properties`.
     expect(
       readYaml(`{properties: {street: {type: string}}, required: [ # keys
     street], type: object}
 `).attached,
-    ).toEqual([{ line: 1, text: "# keys", pointer: null, trailing: false }]);
+    ).toEqual([{ line: 1, text: "# keys", pointer: "/required", trailing: true, bracket: "opening" }]);
+  });
+
+  it("attaches a comment after an opening bracket that ends its line inside a wrapped collection to the collection it opens, where it went to the end of the file", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const { attached } = readYaml(`{ # the ticket
+  type: object, properties: {category: {type: string, enum: [billing, outage]}, notes: { # free text
+      type: string}}, required: [category]}
+`);
+    expect(attached).toEqual([
+      { line: 1, text: "# the ticket", pointer: "", trailing: true, bracket: "opening" },
+      { line: 2, text: "# free text", pointer: "/properties/notes", trailing: true, bracket: "opening" },
+    ]);
+  });
+
+  it("attaches a comment after the opening bracket of a wrapped collection below its key to that bracket, and one on a block entry's line to the entry", () => {
+    const { attached } = readYaml(`anyOf:
+  [ # the two shapes
+    {type: string}, {type: integer}]
+required: [ # always
+  category]
+`);
+    expect(attached).toEqual([
+      { line: 2, text: "# the two shapes", pointer: "/anyOf", trailing: true, bracket: "opening" },
+      // The block entry starts on this line, and the comment after it is its own, as it was.
+      { line: 4, text: "# always", pointer: "/required", trailing: true },
+    ]);
   });
 
   it("attaches a comment inside a document spread one entry to a line to its entries, where it went to the end of the file", () => {

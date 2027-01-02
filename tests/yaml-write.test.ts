@@ -951,6 +951,127 @@ anyOf: [{type: string}, # strings
 `);
   });
 
+  it("keeps a comment after an opening bracket that ends its line inside a wrapped collection after that bracket, whatever a fix adds", () => {
+    // What yaml.safe_dump(schema, default_flow_style=True) writes, with comments added by hand.
+    const text = `{ # the ticket
+  type: object, properties: {category: {type: string, enum: [billing, outage]}, notes: { # free text
+      type: string}}, required: [category]}
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    // What the fixes for openai/all-required and openai/additional-properties-false make of it.
+    const schema = value as { properties: { notes: { type: unknown } }; required: string[] };
+    schema.properties.notes.type = ["string", "null"];
+    schema.required.push("notes");
+    expect(stringifyYaml({ ...schema, additionalProperties: false }, attached, [], layout)).toBe(`{ # the ticket
+  type: object, properties: {category: {type: string, enum: [billing, outage]}, notes: { # free text
+      type: [string, "null"]}}, required: [category, notes],
+  additionalProperties: false}
+`);
+  });
+
+  it("keeps a comment after the opening bracket of a wrapped collection below its key after that bracket", () => {
+    const text = `anyOf:
+  [ # the two shapes
+    {type: string}, {type: integer}]
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(stringifyYaml(value, attached, [], layout)).toBe(text);
+    const schema = value as { anyOf: unknown[] };
+    schema.anyOf.push({ type: "null" });
+    expect(stringifyYaml(schema, attached, [], layout)).toBe(`anyOf:
+  [ # the two shapes
+    {type: string}, {type: integer},
+    {type: "null"}]
+`);
+  });
+
+  it("puts a comment after an opening bracket after the key, above the dash, or above the document, where the collection goes into block style", () => {
+    // The anyOf would close under its key in a block mapping, so it goes into block style, and the
+    // mapping in it with it.
+    const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
+    const layout = { flows: [{ pointer: "/anyOf", kind: "sequence" as const, padded: false, width: 11, wrap }] };
+    const comments = [
+      { line: 1, text: "# the shapes", pointer: "/anyOf", trailing: true, bracket: "opening" as const },
+      { line: 2, text: "# short ones", pointer: "/anyOf/0", trailing: true, bracket: "opening" as const },
+    ];
+    expect(stringifyYaml({ anyOf: [{ type: "string", maxLength: 5 }, { type: "integer" }] }, comments, [], layout)).toBe(`anyOf: # the shapes
+  # short ones
+  - type: string
+    maxLength: 5
+  - type: integer
+`);
+    const root = { line: 1, text: "# the ticket", pointer: "", trailing: true, bracket: "opening" as const };
+    expect(stringifyYaml({ type: "object" }, [root])).toBe(`# the ticket
+type: object
+`);
+  });
+
+  it("puts a comment after the opening bracket of a collection the value empties or holds a scalar in place of after the entry", () => {
+    const text = `{type: object, properties: {category: {type: string, enum: [billing, outage]}}, required: [ # asked on every ticket
+    category], additionalProperties: false}
+`;
+    const { value, attached, layout } = readYaml(text);
+    expect(attached).toEqual([{ line: 1, text: "# asked on every ticket", pointer: "/required", trailing: true, bracket: "opening" }]);
+    // An empty collection is written [] on one line, which leaves no bracket to end a line after.
+    expect(stringifyYaml({ ...(value as object), required: [] }, attached, [], layout)).toBe(`{type: object, properties: {category: {type: string, enum: [billing, outage]}},
+  required: [], # asked on every ticket
+  additionalProperties: false}
+`);
+    const below = readYaml("type: object\nrequired:\n  [ # asked on every ticket\n    category]\n");
+    expect(stringifyYaml({ type: "object", required: [] }, below.attached, [], below.layout)).toBe("type: object\nrequired: [] # asked on every ticket\n");
+    expect(stringifyYaml({ type: "object", required: "category" }, below.attached, [], below.layout)).toBe(
+      "type: object\nrequired: category # asked on every ticket\n",
+    );
+  });
+
+  it("raises a comment after an entry to a line of its own where a comment after the collection around it ends the same line", () => {
+    const text = `{type: object, properties: {labels: {type: object, properties: {name: {type: string}},
+      description: "a long description that the file
+        wraps over lines", additionalProperties: { # any extra
+        type: string}}, # set by support
+    summary: {type: string}}, required: [labels, summary]}
+`;
+    const { value, attached, layout } = readYaml(text);
+    const schema = value as { properties: { labels: { additionalProperties: unknown } } };
+    schema.properties.labels.additionalProperties = false;
+    // The line continues a quoted scalar, which a comment line would end up inside, so the comment
+    // goes above the line the scalar starts on.
+    expect(stringifyYaml(schema, attached, [], layout)).toBe(`{type: object, properties: {labels: {type: object, properties: {name: {type: string}},
+      # any extra
+      description: "a long description that the file
+        wraps over lines", additionalProperties: false}, # set by support
+    summary: {type: string}}, required: [labels, summary]}
+`);
+    // A plain scalar would end at the comment line.
+    const plain = readYaml(text.replace('"a long description that the file', "plain words that the file").replace('wraps over lines"', "wraps over lines"));
+    (plain.value as typeof schema).properties.labels.additionalProperties = false;
+    expect(stringifyYaml(plain.value, plain.attached, [], plain.layout)).toBe(`{type: object, properties: {labels: {type: object, properties: {name: {type: string}},
+      # any extra
+      description: plain words that the file
+        wraps over lines, additionalProperties: false}, # set by support
+    summary: {type: string}}, required: [labels, summary]}
+`);
+  });
+
+  it("raises a comment that two comments would share the line of a block key with above the key", () => {
+    const { layout } = readYaml(`type: object
+properties: {labels: {type: object, additionalProperties: {type: string}}, # set by support
+  summary: {type: string}}
+`);
+    const comments = [
+      { line: 2, text: "# any extra", pointer: "/properties/labels/additionalProperties", trailing: true },
+      { line: 3, text: "# set by support", pointer: "/properties/labels", trailing: true },
+    ];
+    const value = { type: "object", properties: { labels: { type: "object", additionalProperties: false }, summary: { type: "string" } } };
+    // The collection opens on the key's line, so no line of its own is above it but the key's.
+    expect(stringifyYaml(value, comments, [], layout)).toBe(`type: object
+# any extra
+properties: {labels: {type: object, additionalProperties: false}, # set by support
+  summary: {type: string}}
+`);
+  });
+
   it("writes in block style, with its comments, a collection wrapped over lines that would close under its key in a block mapping", () => {
     const wrap = { lines: [0, 2], entries: 2, close: 0, trailing: false, width: 10 };
     const layout = { flows: [{ pointer: "/required", kind: "sequence" as const, padded: false, width: 11, wrap }] };
